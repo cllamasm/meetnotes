@@ -108,11 +108,14 @@ Carlos picked **A**.
 
 - Python 3.12, packaged with `pyproject.toml` (hatchling), installable via
   `pipx install meetnotes` / `uv tool install`, and shipped as a Docker image.
-- Libraries: `httpx` (HTTP), `pydantic` + `pydantic-settings` (models/config),
-  `typer` + `rich` + `questionary` (CLI/wizard), `anthropic` (Claude),
-  `notion-client` (Notion). SQLite via stdlib `sqlite3`.
-- Tests: `pytest`, `respx` for HTTP mocking. Lint: `ruff`. CI: GitHub Actions
-  (lint + tests on push/PR, build Docker image).
+- Minimal runtime dependencies: `requests` (HTTP) and `pydantic` (models).
+  Anthropic and Notion are called through their REST APIs directly (small,
+  stable surface; no SDK lock-in, easier to add providers). CLI and wizard use
+  stdlib `argparse` + `input()`/`getpass`; `.env` is parsed by a tiny loader.
+  SQLite via stdlib `sqlite3`. (Revised from typer/httpx/SDKs at plan time:
+  fewer moving parts for users, and everything stays testable offline.)
+- Tests: `pytest`; HTTP is faked by injecting a fake `requests.Session`.
+  Lint: `ruff`. CI: GitHub Actions (lint + tests on push/PR, build Docker image).
 - License: MIT.
 
 ### 7.2 Components
