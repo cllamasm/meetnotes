@@ -1,0 +1,17 @@
+# meetnotes worker. Create the config first:  meetnotes setup  (or copy .env.example to .env)
+# Then:  mkdir -p data && docker compose up -d
+services:
+  meetnotes:
+    build: .
+    image: meetnotes:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MEETNOTES_DB_PATH: /data/meetnotes.db
+      MEETNOTES_MARKDOWN_DIR: /data/notes
+    volumes:
+      - ./data:/data
+    # Self-hosted Vexa on the same machine listens on 127.0.0.1:18056, which a container
+    # cannot reach on its own network. Uncomment the next line so the container shares the
+    # host network and VEXA_BASE_URL=http://localhost:18056 works. Not needed for hosted Vexa.
+    # network_mode: host
