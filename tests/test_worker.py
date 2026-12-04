@@ -1,0 +1,274 @@
+import threading
+from datetime import UTC, datetime, timedelta
+
+from meetnotes.config import Settings
+from meetnotes.notes import LLMNotes
+from meetnotes.providers.base import ProviderError
+from meetnotes.sinks.base import SinkError
+from meetnotes.store import Store
+from meetnotes.vexa import VexaError
+from meetnotes.worker import Worker
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+WORDS = " ".join(f"word{i}" for i in range(60))
+
+
+def iso(dt):
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+class FakeVexa:
+    def __init__(self):
+        self.meetings = {}
+        self.transcript_calls = 0
+        self.fail_transcript = False
+
+    def add(self, mid, ended_ago=timedelta(minutes=10), text=WORDS, completed=True, title=None):
+        end = NOW - ended_ago
+        rec = {"id": mid, "platform": "google_meet", "native_meeting_id": f"n-{mid}",
+               "status": "completed", "start_time": iso(end - timedelta(minutes=30)),
+               "end_time": iso(end), "constructed_meeting_url": "https://meet/x",
+               "segments": [{"speaker": "Ana", "text": text, "start": 1, "language": "en",
+                             "completed": completed}]}
+        if title:
+            rec["data"] = {"calendar_sources": [{"event": {"summary": title}}]}
+        self.meetings[mid] = rec
+        return rec
+
+    def iter_completed_meetings(self, since):
+        rows = sorted(self.meetings.values(), key=lambda r: r["end_time"], reverse=True)
+        for r in rows:
+            if datetime.fromisoformat(r["end_time"].replace("Z", "+00:00")) < since:
+                return
+            yield {k: v for k, v in r.items() if k != "segments"}
+
+    def get_transcript(self, mid):
+        self.transcript_calls += 1
+        if self.fail_transcript:
+            raise VexaError("Vexa down", 503)
+        return self.meetings[mid]
+
+    def get_participants(self, platform, native_id):
+        return [{"name": "Luis", "source": "invite"}]
+
+
+class FakeProvider:
+    def __init__(self, error=None):
+        self.calls = 0
+        self.error = error
+
+    def generate(self, transcript, meta):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return LLMNotes(summary=f"summary {self.calls}", title_suggestion="Suggested title")
+
+
+class FakeSink:
+    def __init__(self, name, fail=0):
+        self.name = name
+        self.fail = fail  # number of times to fail before succeeding
+        self.published = []
+
+    def publish(self, notes, transcript, meta):
+        if self.fail:
+            self.fail -= 1
+            raise SinkError(f"{self.name} is down")
+        self.published.append(notes)
+        return f"{self.name}://{meta.meeting_id}"
+
+
+class Clock:
+    def __init__(self, now=NOW):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def make(tmp_path, vexa=None, provider=None, sinks=None, clock=None, backfill=True, **settings):
+    clock = clock or Clock()
+    store = Store(tmp_path / "state.db")
+    w = Worker(Settings(**settings), vexa or FakeVexa(), provider or FakeProvider(),
+               sinks if sinks is not None else [FakeSink("markdown")], store, now=clock,
+               backfill=backfill)
+    return w, store, clock
+
+
+def test_processes_completed_meeting_end_to_end(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1, title="Weekly sync")
+    sink = FakeSink("markdown")
+    w, store, _ = make(tmp_path, vexa=vexa, sinks=[sink])
+    w.tick()
+    row = store.get(1)
+    assert row["status"] == "done"
+    assert row["outputs"] == {"markdown": "markdown://1"}
+    notes = sink.published[0]
+    assert notes.title == "Weekly sync"
+    assert notes.attendees == ["Luis", "Ana"]
+    assert notes.summary == "summary 1"
+    assert notes.duration_minutes == 30 and notes.meeting_url == "https://meet/x"
+
+
+def test_title_suggestion_used_without_calendar_title(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    sink = FakeSink("markdown")
+    w, _, _ = make(tmp_path, vexa=vexa, sinks=[sink])
+    w.tick()
+    assert sink.published[0].title == "Suggested title"
+
+
+def test_idempotent_second_tick_does_nothing(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    provider = FakeProvider()
+    w, _, _ = make(tmp_path, vexa=vexa, provider=provider)
+    w.tick()
+    w.tick()
+    assert provider.calls == 1
+    assert vexa.transcript_calls == 1
+    assert w.process_meeting(1) == "done" and provider.calls == 1
+
+
+def test_skips_short_transcript(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1, text="hello there")
+    vexa.add(2, text=WORDS, completed=False)  # only non-final segments
+    provider = FakeProvider()
+    w, store, _ = make(tmp_path, vexa=vexa, provider=provider)
+    w.tick()
+    assert provider.calls == 0
+    assert store.get(1)["status"] == "skipped"
+    assert "2 words" in store.get(1)["error"]
+    assert store.get(2)["status"] == "skipped"
+    w.tick()
+    assert vexa.transcript_calls == 2  # skipped meetings are not fetched again
+
+
+def test_waits_for_settle(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1, ended_ago=timedelta(seconds=30))
+    provider = FakeProvider()
+    w, store, clock = make(tmp_path, vexa=vexa, provider=provider)
+    w.tick()
+    assert store.get(1)["status"] == "pending_settle"
+    assert provider.calls == 0
+    clock.now = NOW + timedelta(minutes=3)
+    w.tick()
+    assert store.get(1)["status"] == "done"
+
+
+def test_partial_sink_failure_retries_only_failed_sink(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    md, notion = FakeSink("markdown"), FakeSink("notion", fail=1)
+    provider = FakeProvider()
+    w, store, clock = make(tmp_path, vexa=vexa, provider=provider, sinks=[md, notion])
+    w.tick()
+    row = store.get(1)
+    assert row["status"] == "failed"
+    assert "notion is down" in row["error"]
+    assert row["outputs"] == {"markdown": "markdown://1"}
+    assert row["attempts"] == 1
+    w.tick()  # backoff not elapsed yet
+    assert len(notion.published) == 0
+    clock.now = NOW + timedelta(minutes=5)
+    w.tick()
+    row = store.get(1)
+    assert row["status"] == "done"
+    assert row["outputs"] == {"markdown": "markdown://1", "notion": "notion://1"}
+    assert len(md.published) == 1 and len(notion.published) == 1
+    assert provider.calls == 1  # cached notes reused on retry
+    assert notion.published[0].summary == "summary 1"
+
+
+def test_gives_up_after_3_attempts(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    provider = FakeProvider(error=ProviderError("bad json"))
+    w, store, clock = make(tmp_path, vexa=vexa, provider=provider)
+    for i in range(6):
+        clock.now = NOW + timedelta(hours=i)
+        w.tick()
+    row = store.get(1)
+    assert row["status"] == "failed" and row["attempts"] == 3
+    assert provider.calls == 3
+    assert row["next_attempt_at"] is None
+    provider.error = None
+    assert w.process_meeting(1, force=True) == "done"
+
+
+def test_backoff_is_exponential(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    w, store, _ = make(tmp_path, vexa=vexa, provider=FakeProvider(error=ProviderError("x")))
+    w.tick()
+    nxt = datetime.fromisoformat(store.get(1)["next_attempt_at"])
+    assert nxt == NOW + timedelta(seconds=120)
+
+
+def test_first_run_ignores_old_meetings_unless_backfill(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1, ended_ago=timedelta(hours=5))
+    provider = FakeProvider()
+    w, store, clock = make(tmp_path, vexa=vexa, provider=provider, backfill=False)
+    w.tick()
+    assert store.get(1) is None and provider.calls == 0
+    assert store.get_meta("installed_at") == NOW.isoformat()
+    # a meeting that ends after installation is processed
+    clock.now = NOW + timedelta(hours=1)
+    vexa.add(2, ended_ago=timedelta(minutes=-50))  # ended at NOW + 50 min
+    w.tick()
+    assert store.get(2)["status"] == "done" and store.get(1) is None
+    # backfill processes the old one too
+    w2 = Worker(w.settings, vexa, provider, w.sinks, store, now=clock, backfill=True)
+    w2.tick()
+    assert store.get(1)["status"] == "done"
+
+
+def test_provider_error_marks_failed_with_message(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    w, store, _ = make(tmp_path, vexa=vexa,
+                       provider=FakeProvider(error=ProviderError("notes do not match schema")))
+    assert w.process_meeting(1) == "failed"
+    row = store.get(1)
+    assert "notes do not match schema" in row["error"] and row["attempts"] == 1
+
+
+def test_vexa_error_counts_as_attempt(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    vexa.fail_transcript = True
+    w, store, _ = make(tmp_path, vexa=vexa)
+    assert w.process_meeting(1) == "failed"
+    assert "Vexa down" in store.get(1)["error"]
+
+
+def test_run_forever_survives_tick_errors(tmp_path):
+    w, _, _ = make(tmp_path, poll_interval=0)
+    stop = threading.Event()
+    calls = []
+
+    def bad_tick():
+        calls.append(1)
+        if len(calls) >= 3:
+            stop.set()
+        raise RuntimeError("boom")
+
+    w.tick = bad_tick
+    w.run_forever(stop)
+    assert len(calls) == 3
+
+
+def test_store_recent_and_meta(tmp_path):
+    store = Store(tmp_path / "s.db")
+    store.mark(1, "done", outputs={"markdown": "/x.md"})
+    store.mark(2, "failed", error="boom", attempts_inc=True)
+    rows = store.recent()
+    assert [r["meeting_id"] for r in rows] == [2, 1]
+    assert rows[0]["attempts"] == 1 and rows[1]["outputs"] == {"markdown": "/x.md"}
+    store.set_meta("k", "v")
+    assert store.get_meta("k") == "v" and store.get_meta("missing") is None
