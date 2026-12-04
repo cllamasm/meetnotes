@@ -12,33 +12,33 @@ from meetnotes.sinks.notion import NOTION_API, NotionSink, check_access, create_
 from meetnotes.transcript import MeetingMeta
 
 META = MeetingMeta(meeting_id=101, platform="google_meet", native_id="abc",
-                   title="Revisión semanal", date=datetime(2026, 12, 2, 9, 0, tzinfo=UTC),
-                   duration_minutes=33, language="es", attendees=["Ana", "Luis"],
+                   title="Weekly review", date=datetime(2026, 12, 2, 9, 0, tzinfo=UTC),
+                   duration_minutes=33, language="en", attendees=["Ana", "Luis"],
                    meeting_url="https://meet.google.com/abc")
 
 
 def make_notes(**kw):
-    base = dict(title="Revisión semanal: línea 2", date=META.date, duration_minutes=33,
-                language="es", attendees=["Ana García", "Pérez, Luis"],
-                summary="Se acordó cambiar el sensor.", key_points=["Tres paradas"],
-                decisions=["Cambiar el sensor el viernes"],
-                action_items=[ActionItem(task="Pedir repuesto", owner="Luis", due="viernes"),
-                              ActionItem(task="Revisar línea 3")],
+    base = dict(title="Café line review: line 2", date=META.date, duration_minutes=33,
+                language="en", attendees=["Ana García", "Pérez, Luis"],
+                summary="We agreed to replace the sensor.", key_points=["Three stops"],
+                decisions=["Replace the sensor on Friday"],
+                action_items=[ActionItem(task="Order the spare part", owner="Luis", due="Friday"),
+                              ActionItem(task="Check line 3")],
                 open_questions=[], meeting_url="https://meet.google.com/abc")
     base.update(kw)
     return MeetingNotes(**base)
 
 
-TRANSCRIPT = "[00:00:02] Ana: Buenos días.\n[00:00:12] Luis: Hola."
+TRANSCRIPT = "[00:00:02] Ana: Good morning.\n[00:00:12] Luis: Hello."
 
 
 def test_markdown_file_name_and_sections(tmp_path):
     path = MarkdownSink(tmp_path / "notes").publish(make_notes(), TRANSCRIPT, META)
-    assert path.endswith("2026-12-02-revision-semanal-linea-2-101.md")
+    assert path.endswith("2026-12-02-cafe-line-review-line-2-101.md")
     text = open(path, encoding="utf-8").read()
     assert text.startswith("---\n")
     front = text.split("---\n")[1]
-    assert 'title: "Revisión semanal: línea 2"' in front
+    assert 'title: "Café line review: line 2"' in front
     assert "date: 2026-12-02T09:00:00+00:00" in front
     assert '  - "Pérez, Luis"' in front
     assert 'meeting_url: "https://meet.google.com/abc"' in front
@@ -47,14 +47,14 @@ def test_markdown_file_name_and_sections(tmp_path):
              "## Open questions", "## Transcript"]
     positions = [text.index(h) for h in order]
     assert positions == sorted(positions)
-    assert "[00:00:12] Luis: Hola." in text.split("## Transcript")[1]
+    assert "[00:00:12] Luis: Hello." in text.split("## Transcript")[1]
 
 
 def test_markdown_action_item_format(tmp_path):
     path = MarkdownSink(tmp_path).publish(make_notes(), TRANSCRIPT, META)
     text = open(path, encoding="utf-8").read()
-    assert "- [ ] Pedir repuesto — Luis — viernes\n" in text
-    assert "- [ ] Revisar línea 3\n" in text
+    assert "- [ ] Order the spare part — Luis — Friday\n" in text
+    assert "- [ ] Check line 3\n" in text
 
 
 def test_markdown_empty_section_placeholder(tmp_path):
@@ -97,7 +97,7 @@ def test_notion_properties():
     body = call.json
     assert body["parent"] == {"database_id": "db-1"}
     props = body["properties"]
-    assert props["Name"]["title"][0]["text"]["content"] == "Revisión semanal: línea 2"
+    assert props["Name"]["title"][0]["text"]["content"] == "Café line review: line 2"
     assert props["Date"]["date"]["start"] == "2026-12-02T09:00:00+00:00"
     assert props["Attendees"]["multi_select"] == [{"name": "Ana García"}, {"name": "Pérez Luis"}]
     assert props["Duration (min)"]["number"] == 33
@@ -106,7 +106,8 @@ def test_notion_properties():
     types = [b["type"] for b in body["children"]]
     assert "to_do" in types and "bulleted_list_item" in types
     todo = next(b for b in body["children"] if b["type"] == "to_do")
-    assert todo["to_do"]["rich_text"][0]["text"]["content"] == "Pedir repuesto — Luis — viernes"
+    todo_text = todo["to_do"]["rich_text"][0]["text"]["content"]
+    assert todo_text == "Order the spare part — Luis — Friday"
     # transcript toggle appended to the page, then its lines appended into the toggle
     patches = s.calls_to("PATCH", "/v1/blocks/")
     toggle = patches[0].json["children"][-1]

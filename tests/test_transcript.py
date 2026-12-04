@@ -23,11 +23,11 @@ def seg(speaker, text, start, completed=True, language="en"):
 
 
 def test_render_merges_same_speaker():
-    out = render([seg("Ana", "Hola.", 1), seg("Ana", "Seguimos.", 2), seg("Luis", "Vale.", 3),
+    out = render([seg("Ana", "Hello.", 1), seg("Ana", "Moving on.", 2), seg("Luis", "Okay.", 3),
                   seg("Ana", "Fin.", 4)])
     assert out.splitlines() == [
-        "[00:00:01] Ana: Hola. Seguimos.",
-        "[00:00:03] Luis: Vale.",
+        "[00:00:01] Ana: Hello. Moving on.",
+        "[00:00:03] Luis: Okay.",
         "[00:00:04] Ana: Fin.",
     ]
 

@@ -36,7 +36,7 @@ def provider(session, **kw):
 
 def test_anthropic_request_shape():
     s = FakeSession().route("POST", ANTHROPIC_URL, json=message(NOTES))
-    provider(s).generate("[00:00:01] Ana: hola", META)
+    provider(s).generate("[00:00:01] Ana: hello", META)
     call = s.calls[0]
     assert call.url == ANTHROPIC_URL
     assert call.headers["x-api-key"] == "sk-test"
@@ -52,7 +52,7 @@ def test_anthropic_request_shape():
     assert schema["additionalProperties"] is False
     item = schema["$defs"]["ActionItem"]
     assert item["additionalProperties"] is False
-    assert "[00:00:01] Ana: hola" in body["messages"][0]["content"]
+    assert "[00:00:01] Ana: hello" in body["messages"][0]["content"]
 
 
 def test_anthropic_parses_structured_output():
