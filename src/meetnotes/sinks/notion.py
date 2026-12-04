@@ -145,7 +145,16 @@ class NotionSink:
         page_id = page.get("id")
         if not page_id:
             raise SinkError("Notion did not return a page id.")
-        rest.append(_heading("Transcript", toggle=True))
+        try:
+            self._append_rest(page_id, rest, transcript)
+        except SinkError:
+            # Don't leave a half-written page behind: the retry creates a fresh one.
+            self._archive(page_id)
+            raise
+        return page.get("url") or f"https://www.notion.so/{page_id.replace('-', '')}"
+
+    def _append_rest(self, page_id: str, rest: list[dict], transcript: str) -> None:
+        rest = [*rest, _heading("Transcript", toggle=True)]
         results: list[dict] = []
         for batch in _batches(rest):
             results = self._append(page_id, batch)
@@ -156,7 +165,13 @@ class NotionSink:
                 raise SinkError("Notion did not return the transcript block id.")
             for batch in _batches(lines):
                 self._append(toggle_id, batch)
-        return page.get("url") or f"https://www.notion.so/{page_id.replace('-', '')}"
+
+    def _archive(self, page_id: str) -> None:
+        try:
+            _request(self.session, self._token, "PATCH", f"/pages/{page_id}",
+                     json={"archived": True})
+        except SinkError:
+            pass  # best effort; the original error is what matters
 
 
 def create_database(token: str, parent_page_id: str, session=None) -> str:

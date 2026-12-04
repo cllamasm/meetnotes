@@ -196,3 +196,14 @@ def test_get_sinks(tmp_path):
                  notion_database_id="db")
     sinks = get_sinks(s, session=FakeSession())
     assert [x.name for x in sinks] == ["markdown", "notion"]
+
+
+def test_notion_archives_half_written_page_on_failure():
+    s = (FakeSession()
+         .route("POST", "/v1/pages", json={"id": "page-1", "url": "https://notion.so/page-1"})
+         .route("PATCH", "/v1/pages/page-1", json={"id": "page-1", "archived": True})
+         .route("PATCH", "/v1/blocks/", status=502, json={"message": "Bad gateway"}))
+    with pytest.raises(SinkError, match="Bad gateway"):
+        NotionSink("t", "db", session=s).publish(make_notes(), TRANSCRIPT, META)
+    archive = s.calls_to("PATCH", "/v1/pages/page-1")
+    assert len(archive) == 1 and archive[0].json == {"archived": True}

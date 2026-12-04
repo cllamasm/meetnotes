@@ -1,5 +1,6 @@
 # meetnotes worker. Create the config first:  meetnotes setup  (or copy .env.example to .env)
-# Then:  mkdir -p data && docker compose up -d
+# Then:  mkdir -p data && sudo chown 1000:1000 data && docker compose up -d
+# (the container runs as the non-root uid 1000 and must be able to write ./data)
 services:
   meetnotes:
     build: .

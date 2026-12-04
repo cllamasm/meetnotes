@@ -53,7 +53,8 @@ You need: Python 3.11+ (or Docker), a [Vexa API key](https://vexa.ai), an
    there, or after you copied `.env.example` to `.env` and filled it in):
 
    ```bash
-   mkdir -p data && docker compose up -d
+   mkdir -p data && sudo chown 1000:1000 data   # the container runs as uid 1000
+   docker compose up -d
    ```
 
 4. **Invite the bot** to a meeting. When the meeting ends, the notes appear in Notion or in
