@@ -1,0 +1,23 @@
+{
+  "id": 101,
+  "platform": "google_meet",
+  "native_meeting_id": "abc-defg-hij",
+  "status": "completed",
+  "start_time": "2026-12-02T09:00:05Z",
+  "end_time": "2026-12-02T09:32:40Z",
+  "constructed_meeting_url": "https://meet.google.com/abc-defg-hij",
+  "data": {
+    "calendar_sources": [
+      {"calendar_id": 7, "event": {"uid": "evt-1@google.com", "SUMMARY": "Revisión semanal de producción", "dtstart": "2026-12-02T09:00:00Z"}}
+    ]
+  },
+  "segments": [
+    {"speaker": "Ana García", "text": "Buenos días a todos, empezamos con la revisión de la línea dos.", "start": 2.1, "end": 6.0, "language": "es", "completed": true, "absolute_start_time": "2026-12-02T09:00:07Z"},
+    {"speaker": "Ana García", "text": "La semana pasada tuvimos tres paradas no planificadas en la envasadora.", "start": 6.2, "end": 11.0, "language": "es", "completed": true, "absolute_start_time": "2026-12-02T09:00:11Z"},
+    {"speaker": "Luis Pérez", "text": "Sí, las tres fueron por el sensor de nivel. Propongo cambiarlo este viernes durante el turno de noche.", "start": 12.0, "end": 19.5, "language": "es", "completed": true, "absolute_start_time": "2026-12-02T09:00:17Z"},
+    {"speaker": "Ana García", "text": "De acuerdo, lo cambiamos el viernes. Luis, ¿te encargas tú de pedir el repuesto?", "start": 20.0, "end": 25.0, "language": "es", "completed": true, "absolute_start_time": "2026-12-02T09:00:25Z"},
+    {"speaker": "Luis Pérez", "text": "Sí, lo pido hoy mismo al proveedor y confirmo el plazo de entrega.", "start": 25.5, "end": 29.0, "language": "es", "completed": true, "absolute_start_time": "2026-12-02T09:00:30Z"},
+    {"speaker": "Marta Ruiz", "text": "Una pregunta: ¿sabemos si afecta también a la línea tres?", "start": 3725.0, "end": 3729.0, "language": "es", "completed": true, "absolute_start_time": "2026-12-02T10:02:10Z"},
+    {"speaker": "Marta Ruiz", "text": "y otra cosa que no terminó", "start": 3730.0, "end": 3731.0, "language": "es", "completed": false, "absolute_start_time": "2026-12-02T10:02:15Z"}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": 202,
+  "platform": "teams",
+  "native_meeting_id": "19:meeting_xyz",
+  "status": "completed",
+  "start_time": "2026-12-03T15:00:00Z",
+  "end_time": "2026-12-03T15:45:00Z",
+  "constructed_meeting_url": null,
+  "segments": [
+    {"speaker": "John Smith", "text": "Thanks for joining. The goal today is to agree on the Q1 data roadmap.", "start": 0.5, "end": 5.0, "language": "en", "completed": true},
+    {"speaker": null, "text": "Can everyone hear me?", "start": 5.5, "end": 7.0, "language": "en", "completed": true},
+    {"speaker": "Priya Patel", "text": "Yes. I think we should start with the quality dashboard, because scrap is our biggest cost.", "start": 8.0, "end": 14.0, "language": "en", "completed": true},
+    {"speaker": "John Smith", "text": "Agreed, quality dashboard first. Priya, can you draft the requirements?", "start": 15.0, "end": 19.0, "language": "en", "completed": true},
+    {"speaker": "Priya Patel", "text": "Sure, I will have them ready next week.", "start": 19.5, "end": 22.0, "language": "en", "completed": true}
+  ]
+}
