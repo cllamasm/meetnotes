@@ -8,7 +8,14 @@ from meetnotes.notes import ActionItem, MeetingNotes
 from meetnotes.sinks import get_sinks
 from meetnotes.sinks.base import SinkError
 from meetnotes.sinks.markdown import MarkdownSink
-from meetnotes.sinks.notion import NOTION_API, NotionSink, check_access, create_database
+from meetnotes.sinks.notion import (
+    DATABASE_PROPERTIES,
+    NOTION_API,
+    NotionSink,
+    check_access,
+    create_database,
+    resolve_database,
+)
 from meetnotes.transcript import MeetingMeta
 
 META = MeetingMeta(meeting_id=101, platform="google_meet", native_id="abc",
@@ -105,7 +112,17 @@ def test_notion_without_warnings_starts_with_summary():
     assert first["type"] == "heading_2"
 
 
-def notion_session(page_url="https://notion.so/page-1"):
+FULL_SCHEMA = {name: next(iter(spec)) for name, spec in DATABASE_PROPERTIES.items()}
+MEETINGS_SCHEMA = {"Name": "title", "Attendees": "people", "Created on": "created_time",
+                   "Project": "relation"}
+
+
+def database(schema, title="Meeting Notes", db_id="db-1"):
+    return {"id": db_id, "title": [{"plain_text": title}],
+            "properties": {name: {"type": kind} for name, kind in schema.items()}}
+
+
+def notion_session(page_url="https://notion.so/page-1", schema=None):
     counter = {"n": 0}
 
     def append(call):
@@ -114,8 +131,138 @@ def notion_session(page_url="https://notion.so/page-1"):
                                               for i in range(len(call.json["children"]))]})
 
     return (FakeSession()
+            .route("GET", "/v1/databases/", json=database(schema or FULL_SCHEMA))
             .route("POST", "/v1/pages", json={"id": "page-1", "url": page_url})
             .route("PATCH", "/v1/blocks/", responses=[append]))
+
+
+def person(uid, name, email=None):
+    return {"object": "user", "id": uid, "type": "person", "name": name,
+            "person": {"email": email} if email else {}}
+
+
+def created_page(session):
+    return session.calls_to("POST", "/v1/pages")[0].json
+
+
+def text_of(block):
+    return "".join(r["text"]["content"] for r in block[block["type"]]["rich_text"])
+
+
+def test_notion_fills_only_the_columns_an_existing_table_has():
+    s = notion_session(schema=MEETINGS_SCHEMA)
+    s.route("GET", "/v1/users", json={"results": [
+        person("u-ana", "Ana García", "ana@acme.com"),
+        {"object": "user", "id": "bot-1", "type": "bot", "name": "Pérez, Luis"},
+    ], "has_more": False})
+    NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+    body = created_page(s)
+    assert body["properties"] == {
+        "Name": {"title": [{"type": "text", "text": {"content": "Café line review: line 2"}}]},
+        "Attendees": {"people": [{"id": "u-ana"}]},
+    }
+    details = text_of(body["children"][0])
+    assert body["children"][0]["type"] == "paragraph"
+    assert "Date: 2026-12-02 09:00 UTC" in details
+    assert "Duration: 33 min" in details
+    assert "Attendees: Ana García, Pérez, Luis" in details  # Luis has no Notion user
+    assert "Meeting link: https://meet.google.com/abc" in details
+    assert body["children"][1]["type"] == "heading_2"
+
+
+def test_notion_details_leave_out_attendees_when_all_are_matched():
+    s = notion_session(schema=MEETINGS_SCHEMA)
+    s.route("GET", "/v1/users", json={"results": [person("u-ana", "Ana García"),
+                                                  person("u-luis", "pérez, luis")]})
+    NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+    body = created_page(s)
+    assert body["properties"]["Attendees"] == {"people": [{"id": "u-ana"}, {"id": "u-luis"}]}
+    assert "Attendees" not in text_of(body["children"][0])
+
+
+def test_notion_matches_attendees_by_email_and_pages_through_users():
+    s = notion_session(schema=MEETINGS_SCHEMA)
+    s.route("GET", "/v1/users", responses=[
+        FakeResponse(200, {"results": [person("u-1", "Someone")], "has_more": True,
+                           "next_cursor": "c2"}),
+        FakeResponse(200, {"results": [person("u-ana", "A. García", "ana.garcia@acme.com")],
+                           "has_more": False}),
+    ])
+    notes = make_notes(attendees=["ana.garcia", "ANA.GARCIA@acme.com"])
+    NotionSink("t", "db-1", session=s).publish(notes, TRANSCRIPT, META)
+    assert created_page(s)["properties"]["Attendees"] == {"people": [{"id": "u-ana"}]}
+    users = s.calls_to("GET", "/v1/users")
+    assert len(users) == 2 and "start_cursor=c2" in users[1].url
+
+
+def test_notion_without_user_access_still_publishes():
+    s = notion_session(schema=MEETINGS_SCHEMA)
+    s.route("GET", "/v1/users", status=403,
+            json={"message": "Insufficient permissions for this endpoint."})
+    NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+    body = created_page(s)
+    assert "Attendees" not in body["properties"]
+    assert "Attendees: Ana García, Pérez, Luis" in text_of(body["children"][0])
+
+
+def test_notion_uses_whatever_the_title_column_is_called():
+    s = notion_session(schema={"Título": "title", "Attendees": "rich_text", "Date": "date"})
+    NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+    props = created_page(s)["properties"]
+    assert set(props) == {"Título", "Attendees", "Date"}
+    assert props["Attendees"]["rich_text"][0]["text"]["content"] == "Ana García, Pérez, Luis"
+    assert not s.calls_to("GET", "/v1/users")
+
+
+def test_notion_ignores_a_column_with_the_wrong_type():
+    s = notion_session(schema={"Name": "title", "Date": "rich_text"})
+    NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+    assert set(created_page(s)["properties"]) == {"Name"}
+    assert "Date: 2026-12-02" in text_of(created_page(s)["children"][0])
+
+
+def test_notion_unreachable_database_says_to_share_it():
+    s = FakeSession().route("GET", "/v1/databases/", status=404,
+                            json={"message": "Could not find database with ID: db-1."})
+    with pytest.raises(SinkError, match="share it with your integration"):
+        NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+
+
+def test_resolve_database_from_database_id():
+    s = FakeSession().route("GET", "/v1/databases/db-1",
+                            json=database(MEETINGS_SCHEMA, "Meetings"))
+    found = resolve_database("t", "db-1", session=s)
+    assert found.id == "db-1" and found.title == "Meetings"
+    assert found.columns == MEETINGS_SCHEMA
+
+
+def test_resolve_database_from_a_page_with_one_table():
+    s = (FakeSession()
+         .route("GET", "/v1/databases/page-1", status=400,
+                json={"message": "page-1 is a page, not a database."})
+         .route("GET", "/v1/blocks/page-1/children", json={"results": [
+             {"id": "p-1", "type": "paragraph", "paragraph": {"rich_text": []}},
+             {"id": "db-9", "type": "child_database", "child_database": {"title": "Notes"}},
+         ], "has_more": False})
+         .route("GET", "/v1/databases/db-9", json=database(MEETINGS_SCHEMA, "Notes", "db-9")))
+    found = resolve_database("t", "page-1", session=s)
+    assert found.id == "db-9" and found.title == "Notes"
+
+
+def test_resolve_database_page_without_or_with_several_tables():
+    none = (FakeSession()
+            .route("GET", "/v1/databases/page-1", status=400, json={"message": "is a page"})
+            .route("GET", "/v1/blocks/page-1/children", json={"results": []}))
+    with pytest.raises(SinkError, match="is a page"):
+        resolve_database("t", "page-1", session=none)
+    two = (FakeSession()
+           .route("GET", "/v1/databases/page-1", status=400, json={"message": "is a page"})
+           .route("GET", "/v1/blocks/page-1/children", json={"results": [
+               {"id": "a", "type": "child_database", "child_database": {"title": "Ideas"}},
+               {"id": "b", "type": "child_database", "child_database": {"title": "Calls"}},
+           ]}))
+    with pytest.raises(SinkError, match="several tables.*Ideas.*Calls"):
+        resolve_database("t", "page-1", session=two)
 
 
 def test_notion_properties():
@@ -163,7 +310,7 @@ def test_notion_splits_long_rich_text_2000():
     rts = list(all_rich_text(blocks))
     assert all(len(rt["text"]["content"]) <= 2000 for rt in rts)
     assert all(len(b[b["type"]].get("rich_text", [])) <= 100 for b in blocks)
-    summary_block = next(b for b in s.calls[0].json["children"]
+    summary_block = next(b for b in created_page(s)["children"]
                          if b["type"] == "paragraph"
                          and b["paragraph"]["rich_text"][0]["text"]["content"].startswith("x"))
     assert "".join(r["text"]["content"] for r in summary_block["paragraph"]["rich_text"]) \
@@ -194,7 +341,7 @@ def test_notion_batches_over_100_blocks():
 
 
 def test_notion_http_error_raises_sink_error():
-    s = FakeSession().route("POST", "/v1/pages", status=400,
+    s = notion_session().route("POST", "/v1/pages", status=400,
                             json={"message": "Name is not a property that exists."})
     with pytest.raises(SinkError, match="Name is not a property"):
         NotionSink("secret_t", "db", session=s).publish(make_notes(), TRANSCRIPT, META)
@@ -232,8 +379,7 @@ def test_get_sinks(tmp_path):
 
 
 def test_notion_archives_half_written_page_on_failure():
-    s = (FakeSession()
-         .route("POST", "/v1/pages", json={"id": "page-1", "url": "https://notion.so/page-1"})
+    s = (notion_session()
          .route("PATCH", "/v1/pages/page-1", json={"id": "page-1", "archived": True})
          .route("PATCH", "/v1/blocks/", status=502, json={"message": "Bad gateway"}))
     with pytest.raises(SinkError, match="Bad gateway"):

@@ -98,12 +98,21 @@ are ignored unless you pass `--backfill`.
 ## Outputs
 
 **Notion.** Create an internal integration at
-<https://www.notion.so/my-integrations>, share a page with it, and let `meetnotes setup`
-create a **Meeting Notes** database under that page (properties: Name, Date, Attendees,
-Duration (min), Meeting link, Vexa ID). Each meeting becomes a page with Summary, Key
-points, Decisions, Action items (to-dos), Open questions, and the full transcript in a
-collapsed *Transcript* toggle. You can also use an existing database with those
-properties.
+<https://www.notion.so/my-integrations> and share a page or a table with it (in Notion:
+••• > Connections). `meetnotes setup` then either uses **your own table** or creates a
+**Meeting Notes** database for you:
+
+- *Your own table:* paste the link to the table, or to the page that contains it. Each
+  meeting becomes a new row. meetnotes fills the columns your table has: the title column
+  (whatever it is called) and any of `Date` (date), `Attendees`, `Duration (min)` (number),
+  `Meeting link` (url) and `Vexa ID` (number). Anything without a column is written at the
+  top of the page. An `Attendees` column can be a person, multi-select or text column; for a
+  person column, attendees are matched to Notion users by name or email, which needs the
+  integration's *Read user information including email addresses* capability.
+- *A new database:* give a parent page and setup creates one with all of those columns.
+
+Each meeting's page has Summary, Key points, Decisions, Action items (to-dos), Open
+questions, and the full transcript in a collapsed *Transcript* toggle.
 
 **Markdown.** One file per meeting, `YYYY-MM-DD-<title>-<vexa id>.md`, with YAML
 front-matter (title, date, attendees, meeting_url, vexa_id), the same sections, and the

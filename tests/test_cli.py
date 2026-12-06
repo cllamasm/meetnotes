@@ -108,6 +108,25 @@ def test_wizard_notion_creates_database(tmp_path):
     assert body["parent"]["page_id"] == "0123456789abcdef0123456789abcdef"
 
 
+def test_wizard_notion_finds_the_table_in_a_page(tmp_path):
+    s = anthropic_ok(vexa_ok(FakeSession()))
+    page = "0123456789abcdef0123456789abcdef"
+    s.route("GET", f"/v1/databases/{page}", status=400, json={"message": "is a page"})
+    s.route("GET", f"/v1/blocks/{page}/children", json={"results": [
+        {"id": "db-9", "type": "child_database", "child_database": {"title": "Meetings"}}]})
+    s.route("GET", "/v1/databases/db-9", json={
+        "id": "db-9", "title": [{"plain_text": "Meetings"}],
+        "properties": {"Name": {"type": "title"}, "Attendees": {"type": "people"}}})
+    out = []
+    ask = ScriptedAsk({**BASE_ANSWERS, "Outputs": "notion",
+                       "Notion integration token": "ntn_x",
+                       "database": f"https://www.notion.so/Meeting-notes-{page}"})
+    values = run_setup(tmp_path / ".env", ask, session=s, out=out.append)
+    assert values["NOTION_DATABASE_ID"] == "db-9"
+    text = "\n".join(map(str, out))
+    assert '"Meetings"' in text and "Name, Attendees" in text
+
+
 def test_wizard_non_interactive_lists_missing(tmp_path):
     with pytest.raises(SetupError) as exc:
         run_setup(tmp_path / ".env", None, session=FakeSession(), out=lambda *a: None,

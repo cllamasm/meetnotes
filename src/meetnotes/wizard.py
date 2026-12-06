@@ -19,7 +19,7 @@ from meetnotes.config import (
 )
 from meetnotes.http import DEFAULT_TIMEOUT, error_detail, new_session
 from meetnotes.sinks.base import SinkError
-from meetnotes.sinks.notion import check_access, create_database
+from meetnotes.sinks.notion import Database, create_database, resolve_database
 from meetnotes.vexa import VexaClient, VexaError
 
 Ask = Callable[[str, "str | None", bool], str]
@@ -209,6 +209,23 @@ class _Wizard:
             folder = self.ask("MEETNOTES_MARKDOWN_DIR", "Markdown folder", "./notes")
             self.values["MEETNOTES_MARKDOWN_DIR"] = folder
 
+    def notion_table(self, token: str) -> Database | None:
+        """Ask for an existing table (or a page holding one); None means create a new one."""
+        prompt = ("Link to your Notion table, or to the page that contains it "
+                  "(empty to create a new database)")
+        for _ in range(MAX_TRIES if self.interactive else 1):
+            value = self.ask("NOTION_DATABASE_ID", prompt, required=False)
+            if not value:
+                return None
+            try:
+                return resolve_database(token, notion_id(value), session=self.session)
+            except SinkError as exc:
+                self.out(f"  ✗ {exc}")
+            if not self.interactive:
+                raise SetupError("NOTION_DATABASE_ID is not valid.")
+            self.env.pop("NOTION_DATABASE_ID", None)
+        raise SetupError(f"Giving up on NOTION_DATABASE_ID after {MAX_TRIES} tries.")
+
     def notion(self) -> None:
         self.out("  Create an internal integration at https://www.notion.so/my-integrations, "
                  "then share a page (or an existing database) with it.")
@@ -217,14 +234,16 @@ class _Wizard:
         if not token:
             return
         self.values["NOTION_TOKEN"] = token
-        db = self.ask("NOTION_DATABASE_ID",
-                      "Existing Notion database id or URL (empty to create one)",
-                      required=False)
-        if db:
-            db = notion_id(db)
-            self.retry("NOTION_DATABASE_ID", "Notion database id",
-                       lambda _: check_access(token, db, session=self.session))
-            self.values["NOTION_DATABASE_ID"] = db
+        database = self.notion_table(token)
+        if database:
+            self.values["NOTION_DATABASE_ID"] = database.id
+            self.out(f"  ✓ Notes go to \"{database.title}\", one row per meeting. Columns "
+                     f"filled: {', '.join(database.filled_columns()) or 'none'}; whatever "
+                     "has no column goes at the top of the page.")
+            if database.column("Attendees") and database.column("Attendees")[1] == "people":
+                self.out("    Attendees are linked to Notion users by name or email: enable "
+                         "'Read user information including email addresses' in the "
+                         "integration's capabilities.")
             return
         parent = self.ask("NOTION_PARENT_PAGE_ID",
                           "Notion parent page URL or id (shared with the integration)")
