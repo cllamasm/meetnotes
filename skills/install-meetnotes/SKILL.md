@@ -13,16 +13,21 @@ a browser). Tell them when it is their turn, wait for them, and then continue.
 
 ## Rules
 
-- **Secrets** (API keys, the iCal address, the Notion token): write them only into `.env`
-  (mode 600, git-ignored) with the `env_set` helper from Step 3. Never print `.env` or
-  `vexa.env`, never repeat a key back, and never commit them.
+- **Secrets never pass through you.** API keys, tokens and the bot calendar's iCal address
+  (anyone with it can read the calendar) are typed by the user into `.env` in their own
+  editor (Step 3). Do not ask for them in the chat, and do not put them in a command. If the
+  user pastes one into the chat anyway, do not use it: ask them to put it in `.env` and to
+  revoke it and create a new one, since the chat may be stored.
+- Never read, print or `cat` `.env` or `vexa.env`, and never commit them. To check a secret,
+  only test whether it is set (Step 3).
 - Every setup command can be run again safely: it keeps secrets, keys and logins.
 - If a step fails, show the user the error, fix the cause and run the step again. Do not
   edit the Vexa patches in `docker/`.
 
 ## Step 1: Ask the user
 
-Ask all of this in one go, before you run anything:
+Ask all of this in one go, before you run anything. These are choices: the user answers in
+the chat, but **not with any keys** (tell them they will type keys into a file in Step 3):
 
 1. **Where it runs:**
    - **On this computer** (recommended): bot, transcription and meetnotes in Docker. Needs
@@ -32,19 +37,22 @@ Ask all of this in one go, before you run anything:
      only meetnotes runs here.
 2. **Transcription** (on this computer only): **Groq** (free tier, API key from
    <https://console.groq.com/keys>), **Whisper on this computer** (free, uses CPU), or **their
-   own OpenAI-compatible speech-to-text server** (URL, optional token and model).
+   own OpenAI-compatible speech-to-text server** (its URL and model name; whether it needs a
+   token).
 3. **Claude:** **their Claude subscription** (Pro or Max; they will log in once) or **an
    Anthropic API key** (pay per use, <https://console.anthropic.com>).
-4. **Where the notes go:** Markdown files, Notion, or both. For Notion: an integration token
-   from <https://www.notion.so/my-integrations>, and the link to a Notion table (or to the page
-   that holds it), or to a page where meetnotes creates a new *Meeting Notes* database. The
-   table or page must be shared with the integration (in Notion: ••• > Connections).
+4. **Where the notes go:** Markdown files, Notion, or both. For Notion: they create an
+   integration at <https://www.notion.so/my-integrations> (its token goes in the file), and
+   give the link to a Notion table (or to the page that holds it), or to a page where
+   meetnotes creates a new *Meeting Notes* database. The table or page must be shared with the
+   integration (in Notion: ••• > Connections). Links are not secret.
 5. **The bot's Google account and calendar** (the user does this, about 5 minutes): a new
    Google account only for the bot, never their own. Point them to
    [docs/google-calendar.md](https://github.com/cllamasm/meetnotes/blob/main/docs/google-calendar.md):
    set *Add invitations to my calendar* to **From everyone**, then copy the calendar's
-   **Secret address in iCal format** (ends in `basic.ics`). They may skip it for now; then
-   the bot joins no meetings until they run setup again with it.
+   **Secret address in iCal format** (ends in `basic.ics`), to type into the file in Step 3.
+   They may skip it for now; then the bot joins no meetings until they run setup again with
+   it.
 
 ## Step 2: Get the code
 
@@ -58,29 +66,58 @@ cd ~/meetnotes
 
 If the folder already holds a clone, run `git pull` there instead.
 
-## Step 3: Write the answers into `.env`
+## Step 3: Fill in `.env`
 
-Use the script's helper, which keeps `.env` readable only by the user:
+Define these helpers. They use the script's `env_set`, which keeps `.env` readable only by
+the user, and never print a value:
 
 ```bash
 set_env() { bash -c 'source scripts/setup-local.sh && env_set "${ENV_FILE:-.env}" "$1" "$2"' _ "$1" "$2"; }
+missing_env() { bash -c 'source scripts/setup-local.sh; for k; do [ -n "$(env_get "${ENV_FILE:-.env}" "$k")" ] || echo "$k"; done' _ "$@"; }
 ```
 
-Set only what applies:
+**1. Write the choices yourself** (only what applies), e.g. `set_env MEETNOTES_SINKS markdown`:
 
 | Answer | Lines |
 |---|---|
-| Groq | `MEETNOTES_TRANSCRIPTION=groq`, `GROQ_API_KEY=…` |
+| Groq | `MEETNOTES_TRANSCRIPTION=groq` |
 | Whisper on this computer | `MEETNOTES_TRANSCRIPTION=local` |
-| Own server | `MEETNOTES_TRANSCRIPTION=custom`, `STT_URL=…` (the part before `/v1/audio/transcriptions`), optional `STT_TOKEN`, `STT_MODEL` |
+| Own server | `MEETNOTES_TRANSCRIPTION=custom`, `STT_URL=…` (the part before `/v1/audio/transcriptions`), `STT_MODEL=…` if given |
 | Claude subscription | `MEETNOTES_PROVIDER=claude-cli` |
-| Anthropic API key | `MEETNOTES_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=…` |
-| Hosted Vexa | `VEXA_API_KEY=…` |
-| Bot calendar | `MEETNOTES_ICS_URL=…` |
+| Anthropic API key | `MEETNOTES_PROVIDER=anthropic` |
 | Markdown / Notion / both | `MEETNOTES_SINKS=markdown`, `notion` or `notion,markdown` |
-| Notion | `NOTION_TOKEN=…`, and `NOTION_DATABASE_ID=<table link>` or `NOTION_PARENT_PAGE_ID=<page link>` |
+| Notion | `NOTION_DATABASE_ID=<table link>` or `NOTION_PARENT_PAGE_ID=<page link>` (links as they are) |
 
-For example: `set_env MEETNOTES_SINKS markdown`. Links can be pasted as they are.
+**2. Add an empty line for each secret that applies**, e.g. `set_env GROQ_API_KEY ""`:
+
+| Answer | Secret | Where the user gets it |
+|---|---|---|
+| Groq | `GROQ_API_KEY` | <https://console.groq.com/keys> |
+| Own server with a token | `STT_TOKEN` | their server |
+| Anthropic API key | `ANTHROPIC_API_KEY` | <https://console.anthropic.com> |
+| Hosted Vexa | `VEXA_API_KEY` | <https://vexa.ai> |
+| Notion | `NOTION_TOKEN` | <https://www.notion.so/my-integrations> |
+| Bot calendar (unless skipped) | `MEETNOTES_ICS_URL` | the bot's calendar settings (Step 1.5) |
+
+**3. Ask the user to fill them in.** Give them the full path of `.env` (e.g.
+`~/meetnotes/.env`) and the names of the lines to complete, then wait. For example:
+
+> Open `~/meetnotes/.env` in your editor and paste your keys after the `=` on these lines:
+> `GROQ_API_KEY`, `NOTION_TOKEN`, `MEETNOTES_ICS_URL`. Save the file and tell me when you're
+> done. Please don't paste the keys here in the chat.
+
+(`.env` starts with a dot, so Finder and some file pickers hide it; `open -e ~/meetnotes/.env`
+on macOS or `code ~/meetnotes/.env` opens it.)
+
+**4. Check that they are set**, without reading them:
+
+```bash
+missing_env GROQ_API_KEY NOTION_TOKEN MEETNOTES_ICS_URL   # prints only the names still empty
+```
+
+If any name is printed, ask the user to complete those lines. The setup in Step 4 checks
+that each key works; if one is rejected, tell the user which one and ask them to correct it
+in `.env`.
 
 Then follow **Step 4A** (on this computer) or **Step 4B** (hosted Vexa).
 
@@ -185,7 +222,7 @@ Then follow **Step 4A** (on this computer) or **Step 4B** (hosted Vexa).
 |---|---|
 | `Docker has N GB of memory` warning | Raise it to 6 GB or more in Docker Desktop > Settings > Resources. |
 | `Vexa did not start in 5 minutes` | `docker compose logs vexa`; often too little memory. |
-| `Missing values: …` | Set them in `.env` (Step 3) and run the setup again. |
-| `… is not valid` | A key or link was rejected: ask the user for it again. |
+| `Missing values: …` | Choices: set them (Step 3.1). Secrets: ask the user to fill them in `.env` (Step 3.3). Then run the setup again. |
+| `… is not valid` | A key or link was rejected: ask the user to correct that line in `.env` (never in the chat). |
 | Bot cannot join Meet ("You can't join this video call") | The bot is not signed in to Google: Step 4A.4. |
 | Meeting ended with no notes | `meetnotes status` shows the error; `docker compose logs vexa` for transcription errors (Groq limits, bad key). |
