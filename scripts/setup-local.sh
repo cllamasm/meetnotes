@@ -540,7 +540,9 @@ setup() {
   fi
 
   info "Checking everything..."
-  docker compose run --rm --no-deps meetnotes doctor --env-file /config/.env || true
+  # Like the worker: settings come from the environment docker compose builds from .env.
+  # (/config/.env may be readable only by the host user, e.g. root, not by uid 1000.)
+  docker compose run --rm --no-deps meetnotes doctor || true
 
   cat <<'TXT'
 

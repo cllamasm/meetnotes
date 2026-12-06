@@ -164,7 +164,7 @@ Then follow **Step 4A** (on this computer) or **Step 4B** (hosted Vexa).
    ```bash
    docker compose up -d
    docker compose ps
-   docker compose exec meetnotes meetnotes doctor --env-file /config/.env
+   docker compose exec meetnotes meetnotes doctor
    ```
 
    `.env` now holds `COMPOSE_FILE=compose.local.yml`, so plain `docker compose` commands use
