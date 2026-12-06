@@ -69,6 +69,60 @@ def render(segments) -> str:
     return "\n".join(f"{_timestamp(start)} {spk}: {' '.join(txt)}" for start, spk, txt in turns)
 
 
+def _seconds(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def find_gaps(segments, duration_seconds: float | None,
+              min_gap_seconds: float) -> list[tuple[float, float]]:
+    """Stretches of at least `min_gap_seconds` with no transcribed speech.
+
+    A long silence usually means transcription stopped (a failing or rate-limited
+    transcription service, or the bot dropped), not that nobody spoke. A quiet start is only
+    reported at twice the threshold, since people often join late. The end of the meeting
+    is checked only when its duration is known.
+    """
+    spans = []
+    for s in completed_segments(segments):
+        start = _seconds(s.get("start"))
+        if start is None:
+            continue
+        end = _seconds(s.get("end"))
+        spans.append((start, max(start, end if end is not None else start)))
+    if not spans:
+        return []
+    spans.sort()
+    gaps: list[tuple[float, float]] = []
+    if spans[0][0] >= 2 * min_gap_seconds:
+        gaps.append((0, spans[0][0]))
+    covered = spans[0][1]
+    for start, end in spans[1:]:
+        if start - covered >= min_gap_seconds:
+            gaps.append((covered, start))
+        covered = max(covered, end)
+    if duration_seconds and duration_seconds - covered >= min_gap_seconds:
+        gaps.append((covered, duration_seconds))
+    return gaps
+
+
+def gap_warning(gaps: list[tuple[float, float]]) -> str | None:
+    """A human-readable warning for transcript gaps, or None when there are none."""
+    if not gaps:
+        return None
+    spans = ", ".join(
+        f"{_timestamp(a)[1:-1]}-{_timestamp(b)[1:-1]} ({int((b - a) // 60)} min)"
+        for a, b in gaps
+    )
+    return (
+        f"Transcript has gaps with no speech: {spans}. Transcription may have failed (check "
+        "the Vexa transcription service and its provider's usage limits); these notes may "
+        "be incomplete."
+    )
+
+
 def _calendar_title(record: dict) -> str | None:
     data = record.get("data")
     sources = data.get("calendar_sources") if isinstance(data, dict) else None

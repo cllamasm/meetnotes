@@ -73,6 +73,38 @@ def test_markdown_overwrites_same_meeting(tmp_path):
     assert "second" in open(p2, encoding="utf-8").read()
 
 
+WARNING = "Transcript has gaps with no speech: 00:10:00-00:30:00 (20 min)."
+
+
+def test_markdown_shows_warnings_under_the_title(tmp_path):
+    path = MarkdownSink(tmp_path).publish(make_notes(warnings=[WARNING]), TRANSCRIPT, META)
+    text = open(path, encoding="utf-8").read()
+    body = text.split("---\n", 2)[2]
+    assert body.index(f"> ⚠️ {WARNING}") < body.index("## Summary")
+    assert body.index("# Café") < body.index("> ⚠️")
+
+
+def test_markdown_without_warnings_has_no_warning_block(tmp_path):
+    path = MarkdownSink(tmp_path).publish(make_notes(), TRANSCRIPT, META)
+    assert "⚠️" not in open(path, encoding="utf-8").read()
+
+
+def test_notion_shows_warnings_as_first_callout():
+    s = notion_session()
+    NotionSink("t", "db-1", session=s).publish(make_notes(warnings=[WARNING]), TRANSCRIPT, META)
+    first = s.calls_to("POST", "/v1/pages")[0].json["children"][0]
+    assert first["type"] == "callout"
+    assert first["callout"]["rich_text"][0]["text"]["content"] == WARNING
+    assert first["callout"]["icon"] == {"type": "emoji", "emoji": "⚠️"}
+
+
+def test_notion_without_warnings_starts_with_summary():
+    s = notion_session()
+    NotionSink("t", "db-1", session=s).publish(make_notes(), TRANSCRIPT, META)
+    first = s.calls_to("POST", "/v1/pages")[0].json["children"][0]
+    assert first["type"] == "heading_2"
+
+
 def notion_session(page_url="https://notion.so/page-1"):
     counter = {"n": 0}
 

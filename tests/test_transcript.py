@@ -6,6 +6,8 @@ from meetnotes.notes import ActionItem, LLMNotes, MeetingNotes
 from meetnotes.transcript import (
     completed_segments,
     extract_meta,
+    find_gaps,
+    gap_warning,
     render,
     word_count,
 )
@@ -116,3 +118,56 @@ def test_notes_models_defaults():
                          language="en", summary="s",
                          action_items=[ActionItem(task="do it")])
     assert notes.action_items[0].owner is None and notes.decisions == []
+
+
+def timed(start, end, completed=True, text="words here"):
+    return {"speaker": "Ana", "text": text, "start": start, "end": end, "completed": completed}
+
+
+def test_no_gaps_when_speech_covers_the_meeting():
+    segments = [timed(t, t + 50) for t in range(0, 1800, 60)]
+    assert find_gaps(segments, 1800, 300) == []
+
+
+def test_finds_gap_in_the_middle():
+    segments = [timed(0, 10), timed(700, 710), timed(715, 720)]
+    assert find_gaps(segments, 720, 300) == [(10, 700)]
+
+
+def test_finds_gap_at_the_end():
+    assert find_gaps([timed(0, 100)], 1800, 300) == [(100, 1800)]
+
+
+def test_gap_at_the_start_needs_twice_the_threshold():
+    # People arriving late is normal, so a quiet start is only flagged when it is long.
+    assert find_gaps([timed(400, 1800)], 1800, 300) == []
+    assert find_gaps([timed(700, 1800)], 1800, 300) == [(0, 700)]
+
+
+def test_gaps_ignore_unfinished_and_empty_segments():
+    segments = [timed(0, 10), timed(300, 900, completed=False), timed(400, 500, text=" "),
+                timed(1000, 1010)]
+    assert find_gaps(segments, 1010, 300) == [(10, 1000)]
+
+
+def test_gap_uses_start_when_end_is_missing_and_handles_overlaps():
+    segments = [{"text": "a", "start": 0, "completed": True}, timed(5, 600), timed(10, 20),
+                timed(650, 700)]
+    assert find_gaps(segments, 700, 300) == []
+
+
+def test_unknown_duration_checks_only_gaps_between_speech():
+    assert find_gaps([timed(0, 10)], None, 300) == []
+    assert find_gaps([timed(0, 10), timed(900, 910)], 0, 300) == [(10, 900)]
+
+
+def test_no_segments_means_no_gaps():
+    assert find_gaps([], 1800, 300) == []
+
+
+def test_gap_warning_text():
+    assert gap_warning([]) is None
+    text = gap_warning([(10, 700), (3600, 5400)])
+    assert "00:00:10-00:11:40 (11 min)" in text
+    assert "01:00:00-01:30:00 (30 min)" in text
+    assert "transcription" in text.lower() and "incomplete" in text

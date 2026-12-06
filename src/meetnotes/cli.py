@@ -101,6 +101,8 @@ def cmd_process(args) -> int:
         print(f"  {name}: {where}")
     if row.get("error"):
         print(f"  error: {row['error']}")
+    if row.get("warning"):
+        print(f"  warning: {row['warning']}")
     return 0 if status in ("done", "skipped") else 1
 
 
@@ -124,8 +126,9 @@ def cmd_status(args) -> int:
     print(header)
     for r in rows:
         detail = ", ".join(f"{k}: {v}" for k, v in r["outputs"].items())
-        if r.get("error"):
-            detail = f"{detail}  ERROR: {r['error']}" if detail else f"ERROR: {r['error']}"
+        for label, key in (("ERROR", "error"), ("WARNING", "warning")):
+            if r.get(key):
+                detail = f"{detail}  {label}: {r[key]}" if detail else f"{label}: {r[key]}"
         print(f"{r['meeting_id']:>8}  {r['status']:<14} {r['attempts']:>5}  "
               f"{r['updated_at'][:19]:<19}  {_cut(detail, 120)}")
     return 0

@@ -47,6 +47,7 @@ def render_markdown(notes: MeetingNotes, transcript: str, meta: MeetingMeta) -> 
     )
     body = [
         f"# {notes.title}",
+        *(f"> ⚠️ {w}" for w in notes.warnings),
         f"## Summary\n\n{notes.summary.strip() or NONE}",
         f"## Key points\n\n{_bullets(notes.key_points)}",
         f"## Decisions\n\n{_bullets(notes.decisions)}",

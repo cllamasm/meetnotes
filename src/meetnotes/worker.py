@@ -12,7 +12,14 @@ from meetnotes.notes import MeetingNotes
 from meetnotes.providers.base import NotesProvider
 from meetnotes.sinks.base import NotesSink
 from meetnotes.store import Store
-from meetnotes.transcript import completed_segments, extract_meta, render, word_count
+from meetnotes.transcript import (
+    completed_segments,
+    extract_meta,
+    find_gaps,
+    gap_warning,
+    render,
+    word_count,
+)
 from meetnotes.vexa import VexaClient, parse_time
 
 log = logging.getLogger("meetnotes.worker")
@@ -83,6 +90,9 @@ class Worker:
         words = word_count(segments)
         if words < self.settings.min_words:
             msg = f"Transcript has {words} words (minimum {self.settings.min_words})."
+            if words == 0:
+                msg += (" The bot may not have been admitted, or transcription failed (check "
+                        "the Vexa transcription service and its provider's usage limits).")
             log.info("Skipping meeting %s: %s", meeting_id, msg)
             self.store.mark(meeting_id, "skipped", error=msg)
             return "skipped"
@@ -93,6 +103,12 @@ class Worker:
                                                       record["native_meeting_id"])
         meta = extract_meta(record, participants)
         transcript = render(segments)
+        start = parse_time(record.get("start_time"))
+        duration = (end - start).total_seconds() if start and end else None
+        warning = gap_warning(find_gaps(segments, duration, self.settings.gap_minutes * 60))
+        if warning:
+            log.warning("Meeting %s: %s", meeting_id, warning)
+        self.store.mark(meeting_id, "processing", warning=warning)
 
         if cached_notes:
             notes = MeetingNotes.model_validate_json(cached_notes)
@@ -107,7 +123,7 @@ class Worker:
                 language=meta.language, attendees=meta.attendees, summary=llm.summary,
                 key_points=llm.key_points, decisions=llm.decisions,
                 action_items=llm.action_items, open_questions=llm.open_questions,
-                meeting_url=meta.meeting_url,
+                meeting_url=meta.meeting_url, warnings=[warning] if warning else [],
             )
             self.store.mark(meeting_id, "processing", notes_json=notes.model_dump_json())
 

@@ -31,6 +31,7 @@ ENV_MAP: dict[str, str] = {
     "MEETNOTES_POLL_INTERVAL": "poll_interval",
     "MEETNOTES_MIN_WORDS": "min_words",
     "MEETNOTES_LOOKBACK_DAYS": "lookback_days",
+    "MEETNOTES_GAP_MINUTES": "gap_minutes",
     "MEETNOTES_DB_PATH": "db_path",
     "LOG_LEVEL": "log_level",
 }
@@ -87,6 +88,7 @@ class Settings(BaseModel):
     poll_interval: int = 60
     min_words: int = 50
     lookback_days: int = 2
+    gap_minutes: int = 5
     db_path: Path = Path("./meetnotes.db")
     log_level: str = "INFO"
 

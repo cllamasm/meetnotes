@@ -48,3 +48,4 @@ class MeetingNotes(BaseModel):
     action_items: list[ActionItem] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     meeting_url: str | None = None
+    warnings: list[str] = Field(default_factory=list)

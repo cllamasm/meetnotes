@@ -84,8 +84,16 @@ def _list(items: list[str], kind: str = "bulleted_list_item", **extra) -> list[d
     return [b for item in items for b in _blocks(kind, item, **extra)]
 
 
+def _warning(text: str) -> list[dict]:
+    return [{"object": "block", "type": "callout",
+             "callout": {"rich_text": rt, "icon": {"type": "emoji", "emoji": "⚠️"},
+                         "color": "yellow_background"}}
+            for rt in _rich_texts(text)]
+
+
 def body_blocks(notes: MeetingNotes) -> list[dict]:
-    blocks = [_heading("Summary")]
+    blocks = [b for w in notes.warnings for b in _warning(w)]
+    blocks.append(_heading("Summary"))
     blocks += _blocks("paragraph", notes.summary) if notes.summary.strip() else [_none()]
     blocks += [_heading("Key points"), *_list(notes.key_points)]
     blocks += [_heading("Decisions"), *_list(notes.decisions)]

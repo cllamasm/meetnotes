@@ -23,13 +23,14 @@ class FakeVexa:
         self.transcript_calls = 0
         self.fail_transcript = False
 
-    def add(self, mid, ended_ago=timedelta(minutes=10), text=WORDS, completed=True, title=None):
+    def add(self, mid, ended_ago=timedelta(minutes=10), text=WORDS, completed=True, title=None,
+            segments=None):
         end = NOW - ended_ago
         rec = {"id": mid, "platform": "google_meet", "native_meeting_id": f"n-{mid}",
                "status": "completed", "start_time": iso(end - timedelta(minutes=30)),
                "end_time": iso(end), "constructed_meeting_url": "https://meet/x",
-               "segments": [{"speaker": "Ana", "text": text, "start": 1, "language": "en",
-                             "completed": completed}]}
+               "segments": segments or [{"speaker": "Ana", "text": text, "start": 1,
+                                         "language": "en", "completed": completed}]}
         if title:
             rec["data"] = {"calendar_sources": [{"event": {"summary": title}}]}
         self.meetings[mid] = rec
@@ -145,6 +146,60 @@ def test_skips_short_transcript(tmp_path):
     assert store.get(2)["status"] == "skipped"
     w.tick()
     assert vexa.transcript_calls == 2  # skipped meetings are not fetched again
+
+
+def test_empty_transcript_points_at_transcription(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1, text="")
+    w, store, _ = make(tmp_path, vexa=vexa)
+    w.tick()
+    row = store.get(1)
+    assert row["status"] == "skipped"
+    assert "0 words" in row["error"] and "transcription" in row["error"].lower()
+
+
+def full_segments(minutes=30):
+    return [{"speaker": "Ana", "text": WORDS, "start": m * 60, "end": m * 60 + 55,
+             "language": "en", "completed": True} for m in range(minutes)]
+
+
+def test_transcript_gap_is_warned_in_store_and_notes(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)  # one segment at second 1 of a 30-minute meeting
+    sink = FakeSink("markdown")
+    w, store, _ = make(tmp_path, vexa=vexa, sinks=[sink])
+    w.tick()
+    row = store.get(1)
+    assert row["status"] == "done"
+    assert "00:00:01-00:30:00" in row["warning"]
+    assert sink.published[0].warnings == [row["warning"]]
+
+
+def test_no_warning_when_transcript_covers_the_meeting(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1, segments=full_segments())
+    sink = FakeSink("markdown")
+    w, store, _ = make(tmp_path, vexa=vexa, sinks=[sink])
+    w.tick()
+    assert store.get(1)["warning"] is None
+    assert sink.published[0].warnings == []
+
+
+def test_gap_threshold_is_configurable(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    w, store, _ = make(tmp_path, vexa=vexa, gap_minutes=60)
+    w.tick()
+    assert store.get(1)["warning"] is None
+
+
+def test_warning_survives_a_failed_attempt(tmp_path):
+    vexa = FakeVexa()
+    vexa.add(1)
+    w, store, _ = make(tmp_path, vexa=vexa, sinks=[FakeSink("notion", fail=1)])
+    w.tick()
+    row = store.get(1)
+    assert row["status"] == "failed" and "00:30:00" in row["warning"]
 
 
 def test_waits_for_settle(tmp_path):
@@ -272,3 +327,23 @@ def test_store_recent_and_meta(tmp_path):
     assert rows[0]["attempts"] == 1 and rows[1]["outputs"] == {"markdown": "/x.md"}
     store.set_meta("k", "v")
     assert store.get_meta("k") == "v" and store.get_meta("missing") is None
+
+
+def test_store_adds_warning_column_to_old_databases(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE meetings (meeting_id INTEGER PRIMARY KEY, status TEXT NOT NULL, "
+        "attempts INTEGER NOT NULL DEFAULT 0, error TEXT, outputs_json TEXT NOT NULL "
+        "DEFAULT '{}', notes_json TEXT, next_attempt_at TEXT, updated_at TEXT NOT NULL);"
+        "INSERT INTO meetings (meeting_id, status, updated_at) VALUES (7, 'done', 'x');"
+    )
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.get(7)["warning"] is None
+    store.mark(8, "done", warning="gap")
+    store.mark(8, "done")
+    assert store.get(8)["warning"] == "gap"  # kept unless given

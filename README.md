@@ -82,6 +82,10 @@ All commands accept `--env-file PATH` (default `.env`).
 1. Every minute, meetnotes lists completed meetings in Vexa.
 2. It waits two minutes after a meeting ends, so the last transcript segments settle.
 3. Meetings with fewer than 50 words (bot not admitted, empty call) are marked `skipped`.
+   Transcripts with long stretches without speech (5 minutes by default; 10 at the start,
+   since people join late) get a warning: transcription probably stopped, for example
+   because the transcription provider hit a usage limit. The warning shows in
+   `meetnotes status` and at the top of the published notes.
 4. The transcript goes to Claude, which returns structured notes. Very long transcripts are
    split into parts and merged.
 5. The notes are published to each output. If one output fails, the others still publish
@@ -143,6 +147,7 @@ only, so if meetnotes runs in Docker on the same machine, uncomment
 | `MEETNOTES_POLL_INTERVAL` | `60` | Seconds between polls |
 | `MEETNOTES_MIN_WORDS` | `50` | Shorter transcripts are skipped |
 | `MEETNOTES_LOOKBACK_DAYS` | `2` | How far back to look for completed meetings |
+| `MEETNOTES_GAP_MINUTES` | `5` | Warn when the transcript has this many minutes without speech |
 | `MEETNOTES_DB_PATH` | `./meetnotes.db` | State database |
 | `LOG_LEVEL` | `INFO` | Logging level |
 

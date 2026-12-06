@@ -41,6 +41,11 @@ def test_defaults():
     assert s.vexa_base_url == "https://api.cloud.vexa.ai"
     assert s.model == "claude-sonnet-5-5"
     assert s.poll_interval == 60 and s.min_words == 50 and s.lookback_days == 2
+    assert s.gap_minutes == 5
+
+
+def test_gap_minutes_from_env():
+    assert Settings.from_env(env={"MEETNOTES_GAP_MINUTES": "12"}, env_file=None).gap_minutes == 12
 
 
 def test_validate_for_run_reports_missing_anthropic_key():

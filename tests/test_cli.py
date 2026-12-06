@@ -157,6 +157,18 @@ def test_status_prints_rows(clean_env, tmp_path, capsys):
     assert any("12" in line and "failed" in line and "401" in line for line in lines)
 
 
+def test_status_shows_transcript_warning(clean_env, tmp_path, capsys):
+    db = tmp_path / "state.db"
+    store = Store(db)
+    store.mark(13, "done", outputs={"markdown": "/n.md"}, warning="Transcript has gaps")
+    store.close()
+    clean_env.setenv("MEETNOTES_DB_PATH", str(db))
+    assert cli.main(["status", "--env-file", str(tmp_path / "none.env")]) == 0
+    out = capsys.readouterr().out
+    assert any("13" in line and "WARNING: Transcript has gaps" in line
+               for line in out.splitlines())
+
+
 def test_status_empty(clean_env, tmp_path, capsys):
     clean_env.setenv("MEETNOTES_DB_PATH", str(tmp_path / "empty.db"))
     assert cli.main(["status", "--env-file", str(tmp_path / "none.env")]) == 0
