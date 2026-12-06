@@ -60,7 +60,8 @@ def cmd_setup(args) -> int:
     from meetnotes.wizard import SetupError, run_setup
 
     try:
-        run_setup(Path(args.env_file), None if args.non_interactive else _ask)
+        run_setup(Path(args.env_file), None if args.non_interactive else _ask,
+                  local=args.local)
     except SetupError as exc:
         print(f"Setup failed: {exc}", file=sys.stderr)
         return 1
@@ -182,7 +183,14 @@ def doctor(settings: Settings, session=None, out=print) -> int:
             bad(f"Anthropic: {exc}", "check ANTHROPIC_API_KEY and MEETNOTES_MODEL")
     elif settings.provider == "claude-cli":
         if shutil.which("claude"):
-            ok("`claude` command found")
+            from meetnotes.providers import claude_cli
+            from meetnotes.providers.base import ProviderError
+
+            try:
+                claude_cli.check_login()
+                ok("Claude Code is logged in and answers")
+            except ProviderError as exc:
+                bad(f"Claude: {exc}")
         else:
             bad("`claude` command not found", "install Claude Code or use the anthropic provider")
 
@@ -224,6 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("setup", parents=[common], help="interactive setup; writes .env")
     p.add_argument("--non-interactive", action="store_true",
                    help="read every value from environment variables instead of asking")
+    p.add_argument("--local", action="store_true",
+                   help="for the all-local Docker stack (run by scripts/setup-local.sh)")
     p.set_defaults(func=cmd_setup)
 
     p = sub.add_parser("run", parents=[common], help="run the worker (what Docker runs)")

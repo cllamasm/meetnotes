@@ -185,6 +185,20 @@ def test_no_warning_when_transcript_covers_the_meeting(tmp_path):
     assert sink.published[0].warnings == []
 
 
+def test_unix_segment_times_give_no_false_gap(tmp_path):
+    # Vexa 0.12.29 sends segment start/end as Unix timestamps.
+    vexa = FakeVexa()
+    rec = vexa.add(1)
+    start = datetime.fromisoformat(rec["start_time"].replace("Z", "+00:00")).timestamp()
+    rec["segments"] = [dict(s, start=start + s["start"], end=start + s["end"])
+                       for s in full_segments()]
+    sink = FakeSink("markdown")
+    w, store, _ = make(tmp_path, vexa=vexa, sinks=[sink])
+    w.tick()
+    assert store.get(1)["status"] == "done"
+    assert store.get(1)["warning"] is None
+
+
 def test_gap_threshold_is_configurable(tmp_path):
     vexa = FakeVexa()
     vexa.add(1)

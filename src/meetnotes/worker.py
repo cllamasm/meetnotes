@@ -17,6 +17,7 @@ from meetnotes.transcript import (
     extract_meta,
     find_gaps,
     gap_warning,
+    relative_segments,
     render,
     word_count,
 )
@@ -86,7 +87,8 @@ class Worker:
             self.store.mark(meeting_id, "pending_settle")
             return "pending_settle"
 
-        segments = completed_segments(record.get("segments"))
+        start = parse_time(record.get("start_time"))
+        segments = relative_segments(completed_segments(record.get("segments")), start)
         words = word_count(segments)
         if words < self.settings.min_words:
             msg = f"Transcript has {words} words (minimum {self.settings.min_words})."
@@ -103,7 +105,6 @@ class Worker:
                                                       record["native_meeting_id"])
         meta = extract_meta(record, participants)
         transcript = render(segments)
-        start = parse_time(record.get("start_time"))
         duration = (end - start).total_seconds() if start and end else None
         warning = gap_warning(find_gaps(segments, duration, self.settings.gap_minutes * 60))
         if warning:

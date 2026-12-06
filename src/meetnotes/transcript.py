@@ -76,6 +76,32 @@ def _seconds(value) -> float | None:
         return None
 
 
+# A start this large is a Unix timestamp, not seconds into a meeting (about 3 years).
+_UNIX_TIME_FLOOR = 100_000_000
+
+
+def relative_segments(segments, meeting_start: datetime | None) -> list[dict]:
+    """Copies of the segments with `start`/`end` in seconds from the meeting start.
+
+    Older Vexa sends them that way already; Vexa 0.12.29 sends Unix timestamps (plus
+    `absolute_start_time`/`absolute_end_time`), which would put every timestamp decades in."""
+    if meeting_start is None:
+        return list(segments or [])
+    origin = meeting_start.timestamp()
+    out = []
+    for s in segments or []:
+        s = dict(s)
+        for key in ("start", "end"):
+            absolute = parse_time(s.get(f"absolute_{key}_time"))
+            value = _seconds(s.get(key))
+            if absolute is not None:
+                s[key] = max(0.0, (absolute - meeting_start).total_seconds())
+            elif value is not None and value >= _UNIX_TIME_FLOOR:
+                s[key] = max(0.0, value - origin)
+        out.append(s)
+    return out
+
+
 def find_gaps(segments, duration_seconds: float | None,
               min_gap_seconds: float) -> list[tuple[float, float]]:
     """Stretches of at least `min_gap_seconds` with no transcribed speech.

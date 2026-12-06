@@ -110,6 +110,9 @@ class VexaClient:
             json={"name": name, "ics_url": ics_url, "auto_join": auto_join, "bot_name": bot_name},
         )
 
+    def update_calendar(self, calendar_id, **fields) -> dict:
+        return self._request("PATCH", f"/user/calendars/{calendar_id}", json=fields)
+
     def sync_calendar(self, calendar_id) -> dict:
         return self._request("POST", f"/user/calendars/{calendar_id}/sync")
 

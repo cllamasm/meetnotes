@@ -1,0 +1,176 @@
+"""Tests for the helper functions in scripts/setup-local.sh (sourced in bash, no Docker)."""
+
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from meetnotes.config import load_env_file
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "setup-local.sh"
+
+
+@pytest.fixture
+def sh(tmp_path):
+    """Run `source setup-local.sh; <command>` with ENV_FILE/VEXA_ENV in tmp_path."""
+    env_file, vexa_env = tmp_path / ".env", tmp_path / "vexa.env"
+
+    def run(command, path_prepend=None, check=True):
+        env = {**os.environ, "ENV_FILE": str(env_file), "VEXA_ENV": str(vexa_env)}
+        if path_prepend:
+            env["PATH"] = f"{path_prepend}:{env['PATH']}"
+        proc = subprocess.run(["bash", "-c", f'source "{SCRIPT}" && {command}'],
+                              capture_output=True, text=True, env=env)
+        if check and proc.returncode != 0:
+            raise AssertionError(proc.stderr)
+        return proc
+
+    run.env_file, run.vexa_env = env_file, vexa_env
+    return run
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_sourcing_does_not_run_main(sh):
+    assert sh("true").stdout == ""
+
+
+def test_env_set_adds_and_replaces_and_keeps_0600(sh):
+    sh('env_set "$ENV_FILE" A one && env_set "$ENV_FILE" B "x/y&z" && env_set "$ENV_FILE" A two')
+    assert load_env_file(sh.env_file) == {"A": "two", "B": "x/y&z"}
+    assert mode(sh.env_file) == 0o600
+    assert sh('env_get "$ENV_FILE" B').stdout == "x/y&z"
+    assert sh('env_get "$ENV_FILE" MISSING').stdout == ""
+
+
+def test_env_unset(sh):
+    sh('env_set "$ENV_FILE" A 1 && env_set "$ENV_FILE" B 2 && env_unset "$ENV_FILE" A')
+    assert load_env_file(sh.env_file) == {"B": "2"}
+
+
+def test_ensure_secret_keeps_existing_value(sh):
+    sh.vexa_env.write_text("ADMIN_API_TOKEN=abc\n")
+    sh('ensure_secret "$VEXA_ENV" ADMIN_API_TOKEN && ensure_secret "$VEXA_ENV" INTERNAL_API_SECRET')
+    values = load_env_file(sh.vexa_env)
+    assert values["ADMIN_API_TOKEN"] == "abc"
+    assert re.fullmatch(r"[0-9a-f]{64}", values["INTERNAL_API_SECRET"])
+    first = values["INTERNAL_API_SECRET"]
+    sh('ensure_secret "$VEXA_ENV" INTERNAL_API_SECRET')
+    assert load_env_file(sh.vexa_env)["INTERNAL_API_SECRET"] == first
+
+
+def test_write_vexa_secrets_derives_every_name_and_is_stable(sh):
+    sh("write_vexa_secrets")
+    v = load_env_file(sh.vexa_env)
+    assert v["DB_PASSWORD"] == v["POSTGRES_PASSWORD"]
+    assert v["ADMIN_TOKEN"] == v["ADMIN_API_TOKEN"]
+    assert v["MINIO_ACCESS_KEY"] == v["MINIO_ROOT_USER"]
+    assert v["MINIO_SECRET_KEY"] == v["MINIO_ROOT_PASSWORD"]
+    assert v["MC_HOST_local"] == (f"http://{v['MINIO_ROOT_USER']}:{v['MINIO_ROOT_PASSWORD']}"
+                                  "@minio:9000")
+    for key in ("INTERNAL_API_SECRET", "VEXA_DISPATCH_SIGNING_KEY", "BOT_S3_SECRET_KEY"):
+        assert re.fullmatch(r"[0-9a-f]{64}", v[key])
+    # The bot's own MinIO user (limited to userdata/), never the root credentials.
+    assert v["BOT_S3_ACCESS_KEY"] == "meetnotes-bot"
+    assert v["BOT_S3_SECRET_KEY"] != v["MINIO_ROOT_PASSWORD"]
+    assert "BOT_AUTHENTICATED" not in v
+    before = sh.vexa_env.read_bytes()
+    sh("write_vexa_secrets")
+    assert sh.vexa_env.read_bytes() == before
+    assert mode(sh.vexa_env) == 0o600
+
+
+def test_transcription_groq(sh):
+    sh("set_transcription groq gsk_123")
+    v, e = load_env_file(sh.vexa_env), load_env_file(sh.env_file)
+    # Through the groq-proxy container: Groq's Cloudflare rejects Vexa's Python user agent.
+    assert v["TRANSCRIPTION_SERVICE_URL"] == "http://groq-proxy:8080/openai"
+    assert v["TRANSCRIPTION_SERVICE_TOKEN"] == "gsk_123"
+    assert v["TRANSCRIPTION_MODEL"] == "whisper-large-v3-turbo"
+    assert e["COMPOSE_PROFILES"] == "groq"
+
+
+def test_transcription_local(sh):
+    sh("set_transcription local")
+    v, e = load_env_file(sh.vexa_env), load_env_file(sh.env_file)
+    assert v["TRANSCRIPTION_SERVICE_URL"] == "http://whisper:8000"
+    assert "TRANSCRIPTION_SERVICE_TOKEN" not in v and "TRANSCRIPTION_MODEL" not in v
+    assert v["WHISPER__MODEL"] == "Systran/faster-whisper-small"
+    assert e["COMPOSE_PROFILES"] == "whisper"
+
+
+def test_transcription_custom(sh):
+    sh("set_transcription groq gsk_1"
+       " && set_transcription custom https://stt.example/openai tok-1 my-model")
+    v = load_env_file(sh.vexa_env)
+    assert "COMPOSE_PROFILES" not in load_env_file(sh.env_file)
+    assert (v["TRANSCRIPTION_SERVICE_URL"], v["TRANSCRIPTION_SERVICE_TOKEN"],
+            v["TRANSCRIPTION_MODEL"]) == ("https://stt.example/openai", "tok-1", "my-model")
+
+
+def test_transcription_groq_clears_whisper_profile(sh):
+    sh("set_transcription local && set_transcription groq gsk_1")
+    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "groq"
+    assert "WHISPER__MODEL" not in load_env_file(sh.vexa_env)
+
+
+def test_claude_provider_subscription_removes_api_key(sh):
+    sh.env_file.write_text("ANTHROPIC_API_KEY=sk-old\nMEETNOTES_PROVIDER=anthropic\n")
+    sh("set_claude_provider subscription")
+    assert load_env_file(sh.env_file) == {"MEETNOTES_PROVIDER": "claude-cli"}
+
+
+def test_claude_provider_api(sh):
+    sh("set_claude_provider api")
+    assert load_env_file(sh.env_file)["MEETNOTES_PROVIDER"] == "anthropic"
+
+
+def test_claude_provider_rejects_unknown_choice(sh):
+    proc = sh("set_claude_provider other", check=False)
+    assert proc.returncode == 1 and "subscription or api" in proc.stderr
+
+
+def test_bot_signed_in_follows_bot_authenticated(sh):
+    assert sh("bot_signed_in", check=False).returncode == 1
+    sh('env_set "$VEXA_ENV" BOT_AUTHENTICATED true')
+    assert sh("bot_signed_in", check=False).returncode == 0
+    sh('env_set "$VEXA_ENV" BOT_AUTHENTICATED false')
+    assert sh("bot_signed_in", check=False).returncode == 1
+
+
+def test_unknown_command_fails(sh):
+    proc = sh("main nonsense", check=False)
+    assert proc.returncode == 1 and "google-login" in proc.stderr
+
+
+def fake_docker(tmp_path, script):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text("#!/bin/sh\n" + script)
+    docker.chmod(0o755)
+    return bin_dir
+
+
+def test_check_docker_reports_engine_down(sh, tmp_path):
+    bin_dir = fake_docker(tmp_path, 'case "$1" in info) exit 1;; *) exit 0;; esac\n')
+    proc = sh("check_docker", path_prepend=bin_dir, check=False)
+    assert proc.returncode == 1
+    assert "Start Docker" in proc.stderr
+
+
+def test_check_docker_ok(sh, tmp_path):
+    bin_dir = fake_docker(tmp_path, 'case "$1" in info) echo 17179869184;; *) exit 0;; esac\n')
+    proc = sh("check_docker", path_prepend=bin_dir)
+    assert proc.returncode == 0 and "memory" not in proc.stderr.lower()
+
+
+def test_check_docker_warns_on_low_memory(sh, tmp_path):
+    bin_dir = fake_docker(tmp_path, 'case "$1" in info) echo 4294967296;; *) exit 0;; esac\n')
+    proc = sh("check_docker", path_prepend=bin_dir)
+    assert proc.returncode == 0 and "memory" in proc.stderr.lower()

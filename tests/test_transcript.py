@@ -8,6 +8,7 @@ from meetnotes.transcript import (
     extract_meta,
     find_gaps,
     gap_warning,
+    relative_segments,
     render,
     word_count,
 )
@@ -171,3 +172,37 @@ def test_gap_warning_text():
     assert "00:00:10-00:11:40 (11 min)" in text
     assert "01:00:00-01:30:00 (30 min)" in text
     assert "transcription" in text.lower() and "incomplete" in text
+
+
+MEETING_START = datetime(2026, 12, 6, 16, 19, 0, tzinfo=UTC)
+
+
+def test_relative_segments_uses_absolute_times():
+    # Vexa 0.12.29 sends start/end as Unix timestamps, plus absolute_*_time.
+    s = {"text": "hola", "start": 1796573940.948, "end": 1796573972.436,
+         "absolute_start_time": "2026-12-06T16:19:00.948000Z",
+         "absolute_end_time": "2026-12-06T16:19:32.436000Z"}
+    [out] = relative_segments([s], MEETING_START)
+    assert round(out["start"], 3) == 0.948 and round(out["end"], 3) == 32.436
+    assert s["start"] == 1796573940.948  # the input is not modified
+
+
+def test_relative_segments_converts_unix_starts_without_absolute_times():
+    epoch = MEETING_START.timestamp()
+    [out] = relative_segments([{"text": "a", "start": epoch + 90, "end": epoch + 95}],
+                              MEETING_START)
+    assert (out["start"], out["end"]) == (90, 95)
+
+
+def test_relative_segments_keeps_relative_times():
+    segs = [{"text": "a", "start": 12.5, "end": 20}]
+    assert relative_segments(segs, MEETING_START) == segs
+    assert relative_segments(segs, None) == segs
+
+
+def test_relative_segments_render_and_gaps_from_unix_times():
+    epoch = MEETING_START.timestamp()
+    segs = relative_segments([{"speaker": "Ana", "text": "hola", "start": epoch + 65,
+                               "end": epoch + 70, "completed": True}], MEETING_START)
+    assert render(segs) == "[00:01:05] Ana: hola"
+    assert find_gaps(segs, 300, 600) == []

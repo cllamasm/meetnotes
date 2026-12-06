@@ -56,3 +56,27 @@ class ClaudeCliProvider:
         if not isinstance(result, str) or envelope.get("is_error"):
             raise ProviderError(f"`claude -p` returned no result: {str(envelope)[:300]}")
         return parse_notes(result)
+
+
+LOGIN_FIX = ("log in to Claude Code first: run `claude` and type /login (in the all-local "
+             "Docker stack: `docker compose run --rm -it --entrypoint claude meetnotes`)")
+
+
+def check_login(runner=subprocess.run) -> None:
+    """Raise ProviderError unless `claude -p` answers, i.e. Claude Code is logged in."""
+    cmd = ["claude", "-p", "Reply with OK", "--output-format", "json"]
+    try:
+        proc = runner(cmd, capture_output=True, text=True, timeout=120)
+    except FileNotFoundError as exc:
+        raise ProviderError("The `claude` command was not found.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ProviderError(f"`claude -p` did not answer in time; {LOGIN_FIX}.") from exc
+    detail = (proc.stderr or proc.stdout or "").strip()[:200]
+    if proc.returncode != 0:
+        raise ProviderError(f"Claude Code cannot answer ({detail}); {LOGIN_FIX}.")
+    try:
+        envelope = json.loads(proc.stdout)
+    except ValueError:
+        envelope = None
+    if not isinstance(envelope, dict) or envelope.get("is_error"):
+        raise ProviderError(f"Claude Code cannot answer ({detail}); {LOGIN_FIX}.")

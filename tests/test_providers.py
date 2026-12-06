@@ -10,7 +10,7 @@ from meetnotes.notes import LLMNotes
 from meetnotes.providers import get_provider
 from meetnotes.providers.anthropic import ANTHROPIC_URL, AnthropicProvider
 from meetnotes.providers.base import ProviderError, build_user_prompt, load_system_prompt
-from meetnotes.providers.claude_cli import ClaudeCliProvider
+from meetnotes.providers.claude_cli import ClaudeCliProvider, check_login
 from meetnotes.transcript import MeetingMeta
 
 META = MeetingMeta(meeting_id=1, platform="google_meet", native_id="abc", title="Weekly review",
@@ -176,3 +176,33 @@ def test_anthropic_non_json_error_body():
                             responses=[FakeResponse(529, text="Overloaded")])
     with pytest.raises(ProviderError, match="529"):
         provider(s).generate("t", META)
+
+
+def test_check_login_ok():
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"result": "OK", "is_error": false}',
+                                           stderr="")
+
+    check_login(runner=run)
+    assert calls[0][:2] == ["claude", "-p"]
+
+
+def test_check_login_not_logged_in():
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="",
+                                           stderr="Invalid API key · Please run /login")
+
+    with pytest.raises(ProviderError, match="log in"):
+        check_login(runner=run)
+
+
+def test_check_login_error_result():
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout='{"result": "Not logged in", "is_error": true}', stderr="")
+
+    with pytest.raises(ProviderError, match="log in"):
+        check_login(runner=run)

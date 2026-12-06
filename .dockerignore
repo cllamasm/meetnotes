@@ -1,6 +1,7 @@
 .git
 .venv
 .env
+vexa.env
 data
 notes
 *.db

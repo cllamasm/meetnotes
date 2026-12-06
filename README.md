@@ -118,6 +118,61 @@ questions, and the full transcript in a collapsed *Transcript* toggle.
 front-matter (title, date, attendees, meeting_url, vexa_id), the same sections, and the
 transcript at the end.
 
+## Everything on your computer
+
+Run the bot, the transcription and meetnotes on your own computer (macOS or Linux, Docker
+Desktop or Docker Engine, 16 GB of RAM recommended), using your Claude subscription (Pro or
+Max) or, if you prefer, an Anthropic API key. With the subscription and Groq's free tier or
+local Whisper, there is nothing to pay beyond the subscription.
+
+```bash
+git clone https://github.com/cllamasm/meetnotes && cd meetnotes
+bash scripts/setup-local.sh     # once: about 10 minutes the first time
+docker compose up -d            # from then on
+```
+
+The script:
+
+1. checks Docker;
+2. asks how to transcribe: **Groq** (free tier or paid, about $0.04 per hour of audio),
+   **Whisper on this computer** (free, uses CPU during meetings; default model
+   `Systran/faster-whisper-small`, multilingual), or **your own speech-to-text server**
+   (any OpenAI-compatible URL);
+3. generates every secret into `vexa.env` and starts [Vexa Lite](https://github.com/Vexa-ai/vexa)
+   (the whole bot and API in one container, plus PostgreSQL and MinIO);
+4. creates the Vexa API key for meetnotes;
+5. signs the bot in to **its own Google account** (create one only for the bot, never use
+   yours): Google Meet refuses bots that join without an account. You open the bot's screen
+   at `http://localhost:16080` in your browser and sign in there once; the session is kept in
+   MinIO and every bot joins as that account. If it expires, run
+   `bash scripts/setup-local.sh google-login`;
+6. asks how to use Claude: **your subscription** (it opens Claude Code inside the meetnotes
+   container so you log in once with `/login`; the login is kept in a Docker volume) or **an
+   Anthropic API key** (pay per use; asked and checked in the next step);
+7. runs `meetnotes setup --local` for the bot's calendar and where the notes go, then
+   `meetnotes doctor`.
+
+To switch between the subscription and an API key later, run the script again and answer
+`y` when it asks whether to change Claude. It writes `COMPOSE_FILE=compose.local.yml` into `.env`, so plain `docker compose` commands use
+the local stack. Re-running the script is safe: secrets, the API key and the Claude login are
+kept; it only asks again what you choose to change.
+
+Good to know:
+
+- **The computer must be on and awake at meeting time**: the bot joins from it. On macOS,
+  enable Docker Desktop > Settings > General > *Start Docker Desktop when you sign in*, so
+  everything comes back after a restart.
+- **One meeting at a time**: Vexa Lite shares one virtual display between bots.
+- Only the Vexa API (`127.0.0.1:18056`) and the bot's screen (`127.0.0.1:16080`) are
+  published, and only on this computer.
+- Vexa runs from a small image built on Vexa Lite that adds the `aws` CLI
+  (`docker/vexa-lite.Dockerfile`), which the signed-in bot needs to load its session.
+- MinIO no longer publishes free images, so the stack uses Chainguard's free MinIO build
+  (`latest` tag only).
+- Update: `git pull && docker compose up -d --build`. Stop: `docker compose down`.
+  `docker compose down -v` also deletes the meetings database, the recordings, the Claude
+  login and the bot's Google session.
+
 ## Self-hosting Vexa
 
 Vexa can run on your own Ubuntu 24.04 amd64 server (4 GB RAM or more, Docker 26+):
@@ -160,9 +215,10 @@ only, so if meetnotes runs in Docker on the same machine, uncomment
 | `MEETNOTES_DB_PATH` | `./meetnotes.db` | State database |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
-**`claude-cli` provider.** Uses your local Claude Code login (`claude -p`) instead of an API
-key. It is meant for personal use on your own machine with a `pipx` install, not inside
-Docker and not for a deployment other people use.
+**`claude-cli` provider.** Uses a Claude Code login (`claude -p`), and so your Claude
+subscription, instead of an API key. It is meant for personal use: on your own machine with a
+`pipx` install, or in the all-local Docker stack below, where the login is kept in the
+container. Not for a deployment other people use.
 
 ## Privacy
 

@@ -32,6 +32,7 @@ def vexa_ok(session, calendars=()):
             .route("GET", "/meetings", json={"meetings": []})
             .route("GET", "/user/calendars", json={"calendars": list(calendars)})
             .route("POST", "/user/calendars", json={"id": 7})
+            .route("PATCH", "/user/calendars/", json={"id": 7})
             .route("POST", "/user/calendars/", json={"status": "ok"})
             .route("GET", "/user/calendars/", json={"events_imported": 2}))
 
@@ -77,7 +78,43 @@ def test_wizard_reuses_existing_calendar(tmp_path):
     run_setup(tmp_path / ".env", ScriptedAsk(BASE_ANSWERS), session=s, out=lambda *a: None)
     assert [c for c in s.calls_to("POST", "/user/calendars") if c.url.endswith("/calendars")] \
         == []
+    assert s.calls_to("PATCH", "/user/calendars/3")[0].json["ics_url"] == ICS
     assert s.calls_to("POST", "/user/calendars/3/sync")
+
+
+def calendar_creates(s):
+    return [c for c in s.calls_to("POST", "/user/calendars") if c.url.endswith("/calendars")]
+
+
+def test_wizard_reuses_calendar_by_name_when_vexa_masks_the_address(tmp_path):
+    # Vexa does not return the iCal address, so earlier setups can only be found by name.
+    masked = {"id": "cal-1", "name": "meetnotes bot calendar", "ics_url_masked": "https://…"}
+    s = anthropic_ok(vexa_ok(FakeSession(), calendars=[masked]))
+    s.route("PATCH", "/user/calendars/cal-1", json=masked)
+    run_setup(tmp_path / ".env", ScriptedAsk({**BASE_ANSWERS, "Bot name": "Noventis"}),
+              session=s, out=lambda *a: None)
+    assert calendar_creates(s) == []
+    [patch] = s.calls_to("PATCH", "/user/calendars/cal-1")
+    assert patch.json == {"ics_url": ICS, "bot_name": "Noventis", "auto_join": True,
+                          "enabled": True}
+    assert s.calls_to("POST", "/user/calendars/cal-1/sync")
+
+
+def test_wizard_ignores_other_calendars_and_warns_about_copies(tmp_path):
+    cals = [{"id": "mine", "name": "Work"},
+            {"id": "a", "name": "meetnotes bot calendar"},
+            {"id": "b", "name": "meetnotes bot calendar"},
+            {"id": "c", "name": "meetnotes bot calendar"}]
+    s = anthropic_ok(vexa_ok(FakeSession(), calendars=cals))
+    s.route("PATCH", "/user/calendars/a", json=cals[1])
+    out = []
+    run_setup(tmp_path / ".env", ScriptedAsk(BASE_ANSWERS), session=s,
+              out=lambda *a: out.append(" ".join(map(str, a))))
+    assert calendar_creates(s) == []
+    assert s.calls_to("PATCH", "/user/calendars/a")
+    assert not s.calls_to("PATCH", "/user/calendars/mine")
+    text = "\n".join(out)
+    assert "2 more copies" in text and "b, c" in text
 
 
 def test_wizard_rejects_bad_vexa_key_and_reasks(tmp_path):
@@ -125,6 +162,70 @@ def test_wizard_notion_finds_the_table_in_a_page(tmp_path):
     assert values["NOTION_DATABASE_ID"] == "db-9"
     text = "\n".join(map(str, out))
     assert '"Meetings"' in text and "Name, Attendees" in text
+
+
+LOCAL_ENV = {"VEXA_BASE_URL": "http://vexa:8056", "VEXA_API_KEY": "vx"}
+
+
+def test_setup_local_skips_vexa_provider_and_folder_questions(tmp_path):
+    s = vexa_ok(FakeSession())
+    ask = ScriptedAsk({"iCal": ICS, "Outputs": "markdown"})
+    values = run_setup(tmp_path / ".env", ask, session=s, out=lambda *a: None, env=LOCAL_ENV,
+                       local=True)
+    prompts = " | ".join(p for p, _, _ in ask.prompts).lower()
+    for asked in ("hosted or self-hosted", "vexa api key", "provider", "markdown folder"):
+        assert asked not in prompts
+    assert values["MEETNOTES_PROVIDER"] == "claude-cli"
+    assert values["VEXA_BASE_URL"] == "http://vexa:8056" and values["VEXA_API_KEY"] == "vx"
+    assert "MEETNOTES_MARKDOWN_DIR" not in values
+    assert s.calls_to("GET", "/meetings")  # the key is still checked
+
+
+def test_setup_local_with_anthropic_api_key(tmp_path):
+    s = anthropic_ok(vexa_ok(FakeSession()))
+    ask = ScriptedAsk({"iCal": ICS, "Outputs": "markdown", "Anthropic API key": "sk-ant"})
+    values = run_setup(tmp_path / ".env", ask, session=s, out=lambda *a: None,
+                       env={**LOCAL_ENV, "MEETNOTES_PROVIDER": "anthropic"}, local=True)
+    assert values["MEETNOTES_PROVIDER"] == "anthropic"
+    assert values["ANTHROPIC_API_KEY"] == "sk-ant"
+    assert not any("provider" in p.lower() for p, _, _ in ask.prompts)
+    assert s.calls_to("GET", "api.anthropic.com/v1/models/")  # the key is validated
+
+
+def test_setup_local_subscription_drops_a_leftover_api_key(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("ANTHROPIC_API_KEY=sk-old\n")
+    ask = ScriptedAsk({"iCal": ICS, "Outputs": "markdown"})
+    values = run_setup(env_file, ask, session=vexa_ok(FakeSession()), out=lambda *a: None,
+                       env={**LOCAL_ENV, "MEETNOTES_PROVIDER": "claude-cli"}, local=True)
+    assert values["MEETNOTES_PROVIDER"] == "claude-cli"
+    assert "ANTHROPIC_API_KEY" not in load_env_file(env_file)
+
+
+def test_setup_local_without_vexa_key_fails(tmp_path):
+    ask = ScriptedAsk({"iCal": ICS})
+    with pytest.raises(SetupError, match="VEXA_API_KEY"):
+        run_setup(tmp_path / ".env", ask, session=FakeSession(), out=lambda *a: None,
+                  env={"VEXA_BASE_URL": "http://vexa:8056"}, local=True)
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_setup_keeps_compose_keys(tmp_path, local):
+    env_file = tmp_path / ".env"
+    env_file.write_text("COMPOSE_FILE=compose.local.yml\nCOMPOSE_PROFILES=whisper\n"
+                        "VEXA_API_KEY=vx\n")
+    s = anthropic_ok(vexa_ok(FakeSession()))
+    ask = ScriptedAsk({**BASE_ANSWERS, "iCal": ICS})
+    run_setup(env_file, ask, session=s, out=lambda *a: None,
+              env=LOCAL_ENV if local else {}, local=local)
+    saved = load_env_file(env_file)
+    assert saved["COMPOSE_FILE"] == "compose.local.yml"
+    assert saved["COMPOSE_PROFILES"] == "whisper"
+
+
+def test_cli_setup_has_local_flag():
+    assert cli.build_parser().parse_args(["setup", "--local"]).local is True
+    assert cli.build_parser().parse_args(["setup"]).local is False
 
 
 def test_wizard_non_interactive_lists_missing(tmp_path):
@@ -188,6 +289,22 @@ def test_status_shows_transcript_warning(clean_env, tmp_path, capsys):
                for line in out.splitlines())
 
 
+def test_doctor_reports_claude_not_logged_in(clean_env, tmp_path, capsys, monkeypatch):
+    from meetnotes.providers import claude_cli
+    from meetnotes.providers.base import ProviderError
+
+    def not_logged_in(runner=None):
+        raise ProviderError("Claude Code is not logged in; log in first.")
+
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/local/bin/claude")
+    monkeypatch.setattr(claude_cli, "check_login", not_logged_in)
+    clean_env.setenv("MEETNOTES_PROVIDER", "claude-cli")
+    code = cli.main(["doctor", "--env-file", str(tmp_path / "none.env")])
+    out = capsys.readouterr().out
+    assert code != 0
+    assert any(line.startswith("✗") and "log in" in line for line in out.splitlines())
+
+
 def test_status_empty(clean_env, tmp_path, capsys):
     clean_env.setenv("MEETNOTES_DB_PATH", str(tmp_path / "empty.db"))
     assert cli.main(["status", "--env-file", str(tmp_path / "none.env")]) == 0
@@ -206,3 +323,18 @@ def test_cli_help_lists_commands(capsys):
 def test_run_refuses_invalid_config(clean_env, tmp_path, capsys):
     assert cli.main(["run", "--env-file", str(tmp_path / "none.env")]) == 2
     assert "VEXA_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", [
+    "https://www.notion.so/acme/3c4e9a27c976804a948cff4ad4285f83?v=1111aaaa2222bbbb3333cccc4444dddd",
+    "https://app.notion.com/p/3c4e9a27c976804a948cff4ad4285f83?v=1111aaaa2222bbbb3333cccc4444dddd&pvs=4",
+    "https://www.notion.so/acme/Meetings-3c4e9a27c976804a948cff4ad4285f83?v=1111aaaa2222bbbb3333cccc4444dddd"
+    "&p=9999eeee8888ffff7777aaaa6666bbbb&pm=s",
+    "https://www.notion.so/Meetings-3c4e9a27c976804a948cff4ad4285f83#9999eeee8888ffff7777aaaa6666bbbb",
+    "3c4e9a27-c976-804a-948c-ff4ad4285f83",
+    "  3c4e9a27c976804a948cff4ad4285f83  ",
+])
+def test_notion_id_uses_the_table_not_the_view(value):
+    from meetnotes.wizard import notion_id
+
+    assert notion_id(value) == "3c4e9a27c976804a948cff4ad4285f83"

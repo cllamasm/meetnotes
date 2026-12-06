@@ -26,6 +26,8 @@ Ask = Callable[[str, "str | None", bool], str]
 MAX_TRIES = 3
 ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models/"
 
+CALENDAR_NAME = "meetnotes bot calendar"
+
 CALENDAR_HELP = """
 Bot calendar
 ------------
@@ -49,9 +51,14 @@ class SetupError(Exception):
 
 
 def notion_id(value: str) -> str:
-    """Accept a Notion page/database URL or id and return the 32-hex id."""
+    """Accept a Notion page/database URL or id and return the 32-hex id.
+
+    Only the URL path counts: `?v=` is the id of a view of the table and `?p=`/`#` that of a
+    page open on top of it, neither of which is the table itself.
+    """
     value = value.strip()
-    match = re.findall(r"[0-9a-fA-F]{32}", value.replace("-", ""))
+    path = re.split(r"[?#]", value, maxsplit=1)[0]
+    match = re.findall(r"[0-9a-fA-F]{32}", path.replace("-", ""))
     return match[-1] if match else value
 
 
@@ -69,8 +76,10 @@ def check_anthropic_key(api_key: str, model: str, session) -> None:
 
 
 class _Wizard:
-    def __init__(self, env_file: Path, ask: Ask | None, session, out, env: Mapping | None):
+    def __init__(self, env_file: Path, ask: Ask | None, session, out, env: Mapping | None,
+                 local: bool = False):
         self.env_file = Path(env_file)
+        self.local = local  # all-local Docker stack: Vexa and Claude are set up by the script
         self.ask_fn = ask
         self.session = session or new_session()
         self.out = out
@@ -123,6 +132,8 @@ class _Wizard:
     def vexa(self) -> VexaClient | None:
         self.out("\nVexa\n----")
         current_url = self.env.get("VEXA_BASE_URL")
+        if self.local:
+            return self._local_vexa(current_url or SELF_HOSTED_VEXA_URL)
         if self.interactive:
             mode_default = (
                 "self-hosted" if current_url and current_url != HOSTED_VEXA_URL else "hosted"
@@ -143,6 +154,22 @@ class _Wizard:
         self.values["VEXA_API_KEY"] = key
         return VexaClient(url, key, session=self.session)
 
+    def _local_vexa(self, url: str) -> VexaClient:
+        """The local stack's Vexa: URL and key come from the setup script, never asked."""
+        key = self.env.get("VEXA_API_KEY")
+        if not key:
+            raise SetupError("VEXA_API_KEY is not set; run scripts/setup-local.sh.")
+        url = url.rstrip("/")
+        client = VexaClient(url, key, session=self.session)
+        try:
+            client.ping()
+        except VexaError as exc:
+            raise SetupError(f"Cannot use the local Vexa at {url}: {exc}") from exc
+        self.out(f"  ✓ Using the local Vexa at {url}")
+        self.values["VEXA_BASE_URL"] = url
+        self.values["VEXA_API_KEY"] = key
+        return client
+
     def calendar(self, vexa: VexaClient | None) -> None:
         self.out(CALENDAR_HELP)
         ics = self.ask("MEETNOTES_ICS_URL", "Bot calendar secret iCal address (.ics URL, "
@@ -155,12 +182,23 @@ class _Wizard:
             return
         if vexa is None:
             return
-        existing = next((c for c in vexa.list_calendars() if c.get("ics_url") == ics), None)
-        if existing:
-            cal_id = existing.get("id")
-            self.out(f"  Calendar already registered in Vexa (id {cal_id}); reusing it.")
+        # Vexa does not return the iCal address (it masks it), so a calendar from an earlier
+        # setup is found by its name; it then gets this run's address and bot name.
+        ours = [c for c in vexa.list_calendars()
+                if c.get("ics_url") == ics or c.get("name") == CALENDAR_NAME]
+        if ours:
+            cal_id = ours[0].get("id")
+            vexa.update_calendar(cal_id, ics_url=ics, bot_name=bot_name, auto_join=True,
+                                 enabled=True)
+            self.out(f"  ✓ Calendar already registered in Vexa (id {cal_id}); updated.")
+            if len(ours) > 1:
+                extra = ", ".join(str(c.get("id")) for c in ours[1:])
+                self.out(f"  ! {len(ours) - 1} more copies of it are registered (from earlier "
+                         f"setups): {extra}. Remove them with "
+                         "`curl -X DELETE -H \"X-API-Key: $VEXA_API_KEY\" "
+                         "$VEXA_BASE_URL/user/calendars/<id>`.")
         else:
-            cal = vexa.add_calendar("meetnotes bot calendar", ics, bot_name)
+            cal = vexa.add_calendar(CALENDAR_NAME, ics, bot_name)
             cal_id = cal.get("id")
             self.out(f"  ✓ Calendar registered in Vexa (id {cal_id}).")
         if cal_id is None:
@@ -178,8 +216,11 @@ class _Wizard:
 
     def provider(self) -> None:
         self.out("\nClaude\n------")
-        provider = self.ask("MEETNOTES_PROVIDER",
-                            f"Provider ({' or '.join(PROVIDERS)})", "anthropic").lower()
+        if self.local:  # chosen by scripts/setup-local.sh: subscription unless told otherwise
+            provider = (self.env.get("MEETNOTES_PROVIDER") or "claude-cli").lower()
+        else:
+            provider = self.ask("MEETNOTES_PROVIDER",
+                                f"Provider ({' or '.join(PROVIDERS)})", "anthropic").lower()
         if provider not in PROVIDERS:
             raise SetupError(f"Unknown provider '{provider}'.")
         self.values["MEETNOTES_PROVIDER"] = provider
@@ -190,9 +231,10 @@ class _Wizard:
                              lambda k: check_anthropic_key(k, model, self.session), secret=True)
             if key:
                 self.values["ANTHROPIC_API_KEY"] = key
+        elif self.local:
+            self.out("  Claude uses the login stored in this container (your subscription).")
         else:
-            self.out("  claude-cli uses your local `claude` login. Personal use only, and "
-                     "not inside Docker.")
+            self.out("  claude-cli uses your local `claude` login. Personal use only.")
 
     def outputs(self) -> None:
         self.out("\nOutputs\n-------")
@@ -205,7 +247,9 @@ class _Wizard:
         self.values["MEETNOTES_SINKS"] = ",".join(sinks)
         if "notion" in sinks:
             self.notion()
-        if "markdown" in sinks:
+        if "markdown" in sinks and self.local:
+            self.out("  Markdown notes go to ./data/notes.")
+        elif "markdown" in sinks:
             folder = self.ask("MEETNOTES_MARKDOWN_DIR", "Markdown folder", "./notes")
             self.values["MEETNOTES_MARKDOWN_DIR"] = folder
 
@@ -271,7 +315,7 @@ class _Wizard:
             raise SetupError("Missing values: " + ", ".join(dict.fromkeys(self.missing)))
         for key in ("MEETNOTES_NOTES_LANGUAGE", "MEETNOTES_PROMPT_FILE", "MEETNOTES_DB_PATH",
                     "MEETNOTES_POLL_INTERVAL", "MEETNOTES_MIN_WORDS", "MEETNOTES_LOOKBACK_DAYS",
-                    "LOG_LEVEL"):
+                    "LOG_LEVEL", "COMPOSE_FILE", "COMPOSE_PROFILES"):
             if self.env.get(key):
                 self.values.setdefault(key, self.env[key])
         write_env_file(self.env_file, self.values)
@@ -285,8 +329,9 @@ class _Wizard:
         missing = []
         if not self.env.get("VEXA_API_KEY"):
             missing.append("VEXA_API_KEY")
-        if self.env.get("MEETNOTES_PROVIDER", "anthropic") == "anthropic" and not self.env.get(
-                "ANTHROPIC_API_KEY"):
+        default_provider = "claude-cli" if self.local else "anthropic"
+        if self.env.get("MEETNOTES_PROVIDER", default_provider) == "anthropic" \
+                and not self.env.get("ANTHROPIC_API_KEY"):
             missing.append("ANTHROPIC_API_KEY")
         sinks = [s.strip().lower() for s in self.env.get("MEETNOTES_SINKS", "markdown").split(",")]
         if "notion" in sinks:
@@ -299,7 +344,8 @@ class _Wizard:
 
 
 def run_setup(env_file: Path, ask: Ask | None, session=None, out=print,
-              env: Mapping[str, str] | None = None) -> dict[str, str]:
+              env: Mapping[str, str] | None = None, local: bool = False) -> dict[str, str]:
     """Run the setup wizard. `ask=None` means non-interactive: values come from `env`
-    (default: the process environment) and the existing env file."""
-    return _Wizard(env_file, ask, session, out, env).run()
+    (default: the process environment) and the existing env file. `local=True` is the
+    all-local Docker stack, where Vexa and Claude come from scripts/setup-local.sh."""
+    return _Wizard(env_file, ask, session, out, env, local).run()
