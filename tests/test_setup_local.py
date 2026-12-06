@@ -174,3 +174,92 @@ def test_check_docker_warns_on_low_memory(sh, tmp_path):
     bin_dir = fake_docker(tmp_path, 'case "$1" in info) echo 4294967296;; *) exit 0;; esac\n')
     proc = sh("check_docker", path_prepend=bin_dir)
     assert proc.returncode == 0 and "memory" in proc.stderr.lower()
+
+
+# --- --non-interactive (for agents: choices come from the environment or .env) -------------
+
+def test_setting_prefers_environment_over_env_file(sh):
+    sh.env_file.write_text("MEETNOTES_TRANSCRIPTION=local\n")
+    assert sh("setting MEETNOTES_TRANSCRIPTION").stdout == "local"
+    assert sh("MEETNOTES_TRANSCRIPTION=groq setting MEETNOTES_TRANSCRIPTION").stdout == "groq"
+
+
+def test_noninteractive_transcription_groq_consumes_inputs(sh):
+    sh.env_file.write_text("MEETNOTES_TRANSCRIPTION=groq\nGROQ_API_KEY=gsk_9\nMEETNOTES_SINKS=markdown\n")
+    sh("NONINTERACTIVE=1 choose_transcription")
+    v, e = load_env_file(sh.vexa_env), load_env_file(sh.env_file)
+    assert v["TRANSCRIPTION_SERVICE_TOKEN"] == "gsk_9"
+    assert e["COMPOSE_PROFILES"] == "groq"
+    # The inputs are setup-only: the key lives in vexa.env, not twice.
+    assert "GROQ_API_KEY" not in e and "MEETNOTES_TRANSCRIPTION" not in e
+    assert e["MEETNOTES_SINKS"] == "markdown"
+
+
+def test_noninteractive_transcription_local_and_custom(sh):
+    sh("NONINTERACTIVE=1 MEETNOTES_TRANSCRIPTION=local choose_transcription")
+    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "whisper"
+    sh("NONINTERACTIVE=1 MEETNOTES_TRANSCRIPTION=custom STT_URL=https://stt.example"
+       " STT_MODEL=m1 choose_transcription")
+    v = load_env_file(sh.vexa_env)
+    assert v["TRANSCRIPTION_SERVICE_URL"] == "https://stt.example"
+    assert v["TRANSCRIPTION_MODEL"] == "m1"
+    assert "TRANSCRIPTION_SERVICE_TOKEN" not in v
+
+
+def test_noninteractive_transcription_requires_a_choice_the_first_time(sh):
+    proc = sh("NONINTERACTIVE=1 choose_transcription", check=False)
+    assert proc.returncode == 1 and "MEETNOTES_TRANSCRIPTION" in proc.stderr
+    proc = sh("NONINTERACTIVE=1 MEETNOTES_TRANSCRIPTION=groq choose_transcription", check=False)
+    assert proc.returncode == 1 and "GROQ_API_KEY" in proc.stderr
+
+
+def test_noninteractive_transcription_keeps_the_current_one(sh):
+    sh("set_transcription local")
+    before = sh.vexa_env.read_bytes()
+    sh("NONINTERACTIVE=1 choose_transcription")
+    assert sh.vexa_env.read_bytes() == before
+
+
+def test_noninteractive_claude_defaults_to_subscription(sh):
+    sh.env_file.write_text("ANTHROPIC_API_KEY=sk-1\n")
+    sh("NONINTERACTIVE=1 choose_claude")
+    assert load_env_file(sh.env_file) == {"MEETNOTES_PROVIDER": "claude-cli"}
+
+
+def test_noninteractive_claude_api_keeps_the_key(sh):
+    sh.env_file.write_text("MEETNOTES_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-1\n")
+    sh("NONINTERACTIVE=1 choose_claude")
+    assert load_env_file(sh.env_file) == {"MEETNOTES_PROVIDER": "anthropic",
+                                          "ANTHROPIC_API_KEY": "sk-1"}
+
+
+def test_noninteractive_claude_rejects_unknown_provider(sh):
+    proc = sh("NONINTERACTIVE=1 MEETNOTES_PROVIDER=gpt choose_claude", check=False)
+    assert proc.returncode == 1 and "MEETNOTES_PROVIDER" in proc.stderr
+
+
+def test_noninteractive_google_login_can_be_skipped(sh):
+    proc = sh("google_login() { echo CALLED; }; "
+              "NONINTERACTIVE=1 MEETNOTES_GOOGLE_LOGIN=no choose_google_login")
+    assert "CALLED" not in proc.stdout and "google-login" in proc.stderr
+
+
+def test_noninteractive_google_login_runs_when_not_signed_in(sh):
+    proc = sh("google_login() { echo CALLED; }; NONINTERACTIVE=1 choose_google_login")
+    assert "CALLED" in proc.stdout
+
+
+def test_noninteractive_google_login_skips_when_signed_in(sh):
+    sh('env_set "$VEXA_ENV" BOT_AUTHENTICATED true')
+    proc = sh("google_login() { echo CALLED; }; NONINTERACTIVE=1 choose_google_login")
+    assert "CALLED" not in proc.stdout
+    proc = sh("google_login() { echo CALLED; }; "
+              "NONINTERACTIVE=1 MEETNOTES_GOOGLE_LOGIN=yes choose_google_login")
+    assert "CALLED" in proc.stdout
+
+
+def test_main_accepts_non_interactive_flag(sh):
+    proc = sh("setup() { echo \"setup NONINTERACTIVE=$NONINTERACTIVE\"; }; "
+              "google_login_only() { echo \"login NONINTERACTIVE=$NONINTERACTIVE\"; }; "
+              "main --non-interactive && main google-login --non-interactive")
+    assert proc.stdout.splitlines() == ["setup NONINTERACTIVE=1", "login NONINTERACTIVE=1"]

@@ -21,6 +21,15 @@ calendar invite ─► Vexa bot joins ─► transcript ─► Claude writes not
 - **Reliable:** each meeting is processed once; failures are visible in `meetnotes status`
   and retried.
 
+## Install with an AI agent
+
+Tell your coding agent (Claude Code, Codex, Cursor...):
+
+> Run this skill: <https://github.com/cllamasm/meetnotes/blob/main/skills/install-meetnotes/SKILL.md>
+
+It asks you a few questions, installs and starts meetnotes, and tells you when a step needs
+you (signing the bot in to Google, logging in to Claude).
+
 ## Quickstart (about 10 minutes, hosted Vexa)
 
 You need: Python 3.11+ (or Docker), a [Vexa API key](https://vexa.ai), an
@@ -151,6 +160,10 @@ The script:
    Anthropic API key** (pay per use; asked and checked in the next step);
 7. runs `meetnotes setup --local` for the bot's calendar and where the notes go, then
    `meetnotes doctor`.
+
+`bash scripts/setup-local.sh --non-interactive` asks nothing and takes every answer from
+environment variables or `.env` (the agent skill uses it; the variables are listed at the top
+of the script). The Claude login still needs you at a terminal.
 
 To switch between the subscription and an API key later, run the script again and answer
 `y` when it asks whether to change Claude. It writes `COMPOSE_FILE=compose.local.yml` into `.env`, so plain `docker compose` commands use

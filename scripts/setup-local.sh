@@ -11,12 +11,19 @@
 #
 #   bash scripts/setup-local.sh google-login
 #
+# For agents and scripts, --non-interactive asks nothing: choices come from environment
+# variables or from .env (MEETNOTES_TRANSCRIPTION=groq|local|custom with GROQ_API_KEY,
+# WHISPER_MODEL or STT_URL/STT_TOKEN/STT_MODEL; MEETNOTES_PROVIDER; MEETNOTES_GOOGLE_LOGIN=no
+# to skip the Google sign-in; and everything `meetnotes setup --non-interactive` reads).
+# See skills/install-meetnotes/SKILL.md.
+#
 # Writes (both 0600, git-ignored):
 #   vexa.env  secrets and transcription settings for the Vexa containers
 #   .env      meetnotes settings, plus COMPOSE_FILE/COMPOSE_PROFILES for docker compose
 set -euo pipefail
 
 ENV_FILE="${ENV_FILE:-.env}"
+NONINTERACTIVE="${NONINTERACTIVE:-}"
 VEXA_ENV="${VEXA_ENV:-vexa.env}"
 
 # Groq through the groq-proxy service (compose.local.yml): Groq's Cloudflare rejects the
@@ -69,6 +76,18 @@ env_unset() {
   grep -vE "^${key}=" "$file" > "$tmp" || true
   chmod 600 "$tmp"
   mv "$tmp" "$file"
+}
+
+# A setup choice: the environment variable KEY, else KEY in .env.
+setting() {
+  local key="$1"
+  if [ -n "${!key:-}" ]; then printf '%s' "${!key}"; else env_get "$ENV_FILE" "$key"; fi
+}
+
+# Remove --non-interactive inputs from .env once used (the Groq key then lives only in vexa.env).
+forget_inputs() {
+  local key
+  for key in "$@"; do env_unset "$ENV_FILE" "$key"; done
 }
 
 random_hex() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -192,6 +211,29 @@ ask_secret() {  # ask_secret VAR "prompt"
 choose_transcription() {
   local current choice key url token model
   current="$(env_get "$VEXA_ENV" TRANSCRIPTION_SERVICE_URL)"
+  if [ -n "$NONINTERACTIVE" ]; then
+    choice="$(setting MEETNOTES_TRANSCRIPTION)"
+    if [ -z "$choice" ]; then
+      [ -n "$current" ] && return 0
+      die "Set MEETNOTES_TRANSCRIPTION to groq, local or custom."
+    fi
+    case "$choice" in
+      groq)
+        key="$(setting GROQ_API_KEY)"
+        [ -n "$key" ] || die "MEETNOTES_TRANSCRIPTION=groq needs GROQ_API_KEY."
+        set_transcription groq "$key"
+        ;;
+      local) set_transcription local "$(setting WHISPER_MODEL)" ;;
+      custom)
+        url="$(setting STT_URL)"
+        [ -n "$url" ] || die "MEETNOTES_TRANSCRIPTION=custom needs STT_URL."
+        set_transcription custom "$url" "$(setting STT_TOKEN)" "$(setting STT_MODEL)"
+        ;;
+      *) die "Unknown MEETNOTES_TRANSCRIPTION '$choice' (groq, local or custom)." ;;
+    esac
+    forget_inputs MEETNOTES_TRANSCRIPTION GROQ_API_KEY WHISPER_MODEL STT_URL STT_TOKEN STT_MODEL
+    return 0
+  fi
   if [ -n "$current" ]; then
     ask choice "Transcription is set to $current. Change it? (y/N)"
     case "$choice" in y|Y|yes|s|S|si|sí) ;; *) return 0 ;; esac
@@ -227,6 +269,18 @@ TXT
 
 choose_claude() {
   local current choice
+  if [ -n "$NONINTERACTIVE" ]; then
+    case "$(setting MEETNOTES_PROVIDER)" in
+      ""|claude-cli) set_claude_provider subscription ;;
+      anthropic)
+        set_claude_provider api
+        # From the environment too, since the meetnotes container reads only .env.
+        [ -z "${ANTHROPIC_API_KEY:-}" ] || env_set "$ENV_FILE" ANTHROPIC_API_KEY "$ANTHROPIC_API_KEY"
+        ;;
+      *) die "Unknown MEETNOTES_PROVIDER '$(setting MEETNOTES_PROVIDER)' (claude-cli or anthropic)." ;;
+    esac
+    return 0
+  fi
   current="$(env_get "$ENV_FILE" MEETNOTES_PROVIDER)"
   if [ -n "$current" ]; then
     case "$current" in
@@ -328,7 +382,7 @@ Sign the bot in to its Google account (the account only for the bot, not yours).
   2. Sign in there with the bot's account (email, password and any verification).
   3. When Google shows the account is signed in, this step finishes by itself (15 min max).
 TXT
-  read -r -p "Press Enter when the page is open..." _ </dev/tty || true
+  [ -n "$NONINTERACTIVE" ] || read -r -p "Press Enter when the page is open..." _ </dev/tty || true
   local status=0
   docker compose exec -T -e DISPLAY=:99 -e LOGIN_PROFILE_DIR="$LOGIN_PROFILE_DIR" \
     -e LOGIN_TIMEOUT_MS=900000 vexa node "$PROVISION_CLI" google || status=$?
@@ -343,6 +397,16 @@ TXT
 
 choose_google_login() {
   local choice
+  if [ -n "$NONINTERACTIVE" ]; then
+    case "$(setting MEETNOTES_GOOGLE_LOGIN)" in
+      no) warn "Skipping the Google sign-in; Google Meet may refuse the bot." \
+               "Sign it in later with: bash scripts/setup-local.sh google-login" ;;
+      yes) google_login ;;
+      *) bot_signed_in || google_login ;;
+    esac
+    forget_inputs MEETNOTES_GOOGLE_LOGIN
+    return 0
+  fi
   if bot_signed_in; then
     ask choice "The bot is signed in to Google. Sign it in again? (y/N)"
     case "$choice" in y|Y|yes|s|S|si|sí) google_login ;; esac
@@ -371,6 +435,10 @@ ensure_claude_login() {
     info "Claude Code is already logged in inside the meetnotes container."
     return 0
   fi
+  # The login needs a person at a terminal (/login opens a browser and asks for a code).
+  [ -z "$NONINTERACTIVE" ] || die "Claude Code is not logged in. In a terminal, from this folder, run:
+  docker compose run --rm -it --no-deps --entrypoint claude meetnotes
+type /login, follow the link, paste the code, then /exit. Then run this script again."
   cat <<'TXT'
 
 Log in to Claude with your subscription (once; the login is kept in a Docker volume).
@@ -384,10 +452,17 @@ TXT
 }
 
 main() {
-  case "${1:-}" in
+  local command="" arg
+  for arg in "$@"; do
+    case "$arg" in
+      --non-interactive) NONINTERACTIVE=1 ;;
+      *) [ -z "$command" ] || die "Unexpected argument '$arg'."; command="$arg" ;;
+    esac
+  done
+  case "$command" in
     "") setup ;;
     google-login) google_login_only ;;
-    *) die "Unknown command '$1'. Run with no arguments, or with google-login." ;;
+    *) die "Unknown command '$command'. Run with no arguments, or with google-login." ;;
   esac
 }
 
@@ -453,8 +528,16 @@ setup() {
   fi
 
   info "meetnotes setup: the bot's calendar and where the notes go"
-  docker compose run --rm -it --no-deps --user "$(id -u):$(id -g)" meetnotes \
-    setup --local --env-file /config/.env
+  if [ -n "$NONINTERACTIVE" ]; then
+    # Values come from .env, plus these if they are set in this environment.
+    docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
+      -e MEETNOTES_ICS_URL -e MEETNOTES_BOT_NAME -e MEETNOTES_SINKS -e NOTION_TOKEN \
+      -e NOTION_DATABASE_ID -e NOTION_PARENT_PAGE_ID -e MEETNOTES_MODEL meetnotes \
+      setup --local --non-interactive --env-file /config/.env
+  else
+    docker compose run --rm -it --no-deps --user "$(id -u):$(id -g)" meetnotes \
+      setup --local --env-file /config/.env
+  fi
 
   info "Checking everything..."
   docker compose run --rm --no-deps meetnotes doctor --env-file /config/.env || true
