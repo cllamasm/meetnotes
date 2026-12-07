@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 HOSTED_VEXA_URL = "https://api.cloud.vexa.ai"
 SELF_HOSTED_VEXA_URL = "http://localhost:18056"
@@ -109,7 +109,7 @@ class Settings(BaseModel):
     # Recording from your computer: the ingest endpoint runs in the worker when a token is set.
     ingest_token: str | None = None
     ingest_port: int = DEFAULT_INGEST_PORT
-    ingest_url: str = f"http://127.0.0.1:{DEFAULT_INGEST_PORT}"  # where `record` sends audio
+    ingest_url: str = ""  # where `record` sends audio; default http://127.0.0.1:<ingest_port>
     recordings_dir: Path | None = None  # default: "recordings" next to the database
     record_idle_minutes: int = 30
     transcription_url: str = DEFAULT_TRANSCRIPTION_URL
@@ -135,6 +135,12 @@ class Settings(BaseModel):
     @classmethod
     def _empty_path(cls, v):
         return v or None
+
+    @model_validator(mode="after")
+    def _default_ingest_url(self):
+        if not self.ingest_url:
+            self.ingest_url = f"http://127.0.0.1:{self.ingest_port}"
+        return self
 
     @property
     def recordings_path(self) -> Path:

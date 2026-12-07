@@ -19,7 +19,9 @@
 #
 # Writes (both 0600, git-ignored):
 #   vexa.env  secrets and transcription settings for the Vexa containers
-#   .env      meetnotes settings, plus COMPOSE_FILE/COMPOSE_PROFILES for docker compose
+#   .env      meetnotes settings, plus COMPOSE_FILE/COMPOSE_PROFILES for docker compose, the
+#             token of the recording endpoint (MEETNOTES_INGEST_TOKEN) and a copy of the
+#             transcription settings, which `meetnotes record` recordings use too
 set -euo pipefail
 
 ENV_FILE="${ENV_FILE:-.env}"
@@ -156,6 +158,23 @@ set_transcription() {
       ;;
     *) die "Unknown transcription choice '$choice' (groq, local or custom)." ;;
   esac
+}
+
+# The meetnotes container transcribes `meetnotes record` recordings itself, with the same
+# service as Vexa. It reads only .env, so the settings are copied there from vexa.env
+# (as the OpenAI-style base URL, ending in /v1). Run on every setup, so older installs get them.
+sync_recording_transcription() {
+  local url token model
+  url="$(env_get "$VEXA_ENV" TRANSCRIPTION_SERVICE_URL)"
+  [ -n "$url" ] || return 0
+  env_set "$ENV_FILE" MEETNOTES_TRANSCRIPTION_URL "${url%/}/v1"
+  token="$(env_get "$VEXA_ENV" TRANSCRIPTION_SERVICE_TOKEN)"
+  if [ -n "$token" ]; then env_set "$ENV_FILE" MEETNOTES_TRANSCRIPTION_TOKEN "$token"
+  else env_unset "$ENV_FILE" MEETNOTES_TRANSCRIPTION_TOKEN; fi
+  # Local Whisper serves the model it was started with; Vexa sends whisper-1 for it.
+  model="$(env_get "$VEXA_ENV" TRANSCRIPTION_MODEL)"
+  [ -n "$model" ] || model="$(env_get "$VEXA_ENV" WHISPER__MODEL)"
+  env_set "$ENV_FILE" MEETNOTES_TRANSCRIPTION_MODEL "${model:-whisper-1}"
 }
 
 # set_claude_provider subscription | api
@@ -491,8 +510,11 @@ setup() {
   mkdir -p data
 
   choose_transcription
+  sync_recording_transcription
   choose_claude
   write_vexa_secrets
+  # The token `meetnotes record` uses to send audio to the meetnotes container.
+  ensure_secret "$ENV_FILE" MEETNOTES_INGEST_TOKEN
 
   info "Building the images (meetnotes with Claude Code, Vexa with the aws CLI) and starting Vexa..."
   docker compose build meetnotes vexa
@@ -553,6 +575,9 @@ Done. Start everything with:
 Then:
   docker compose logs -f meetnotes      what the worker is doing
   docker compose exec meetnotes meetnotes status
+
+To take notes of a call without a bot, record it from this computer (from this folder):
+  pipx install './[record]'   (once)   then   meetnotes record   (Ctrl+C to finish)
 
 The bot joins meetings from this computer: it must be on and awake at meeting time.
 On macOS, enable Docker Desktop > Settings > General > "Start Docker Desktop when you sign in"

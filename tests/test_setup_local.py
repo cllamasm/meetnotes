@@ -190,7 +190,8 @@ def test_noninteractive_transcription_groq_consumes_inputs(sh):
     v, e = load_env_file(sh.vexa_env), load_env_file(sh.env_file)
     assert v["TRANSCRIPTION_SERVICE_TOKEN"] == "gsk_9"
     assert e["COMPOSE_PROFILES"] == "groq"
-    # The inputs are setup-only: the key lives in vexa.env, not twice.
+    # The inputs are setup-only (the key is kept in vexa.env, and for recordings as
+    # MEETNOTES_TRANSCRIPTION_TOKEN by sync_recording_transcription).
     assert "GROQ_API_KEY" not in e and "MEETNOTES_TRANSCRIPTION" not in e
     assert e["MEETNOTES_SINKS"] == "markdown"
 
@@ -263,3 +264,37 @@ def test_main_accepts_non_interactive_flag(sh):
               "google_login_only() { echo \"login NONINTERACTIVE=$NONINTERACTIVE\"; }; "
               "main --non-interactive && main google-login --non-interactive")
     assert proc.stdout.splitlines() == ["setup NONINTERACTIVE=1", "login NONINTERACTIVE=1"]
+
+
+def test_recording_transcription_follows_vexa_groq(sh):
+    sh("set_transcription groq gsk_123 && sync_recording_transcription")
+    e = load_env_file(sh.env_file)
+    # the groq-proxy too: Groq's Cloudflare rejects some user agents
+    assert e["MEETNOTES_TRANSCRIPTION_URL"] == "http://groq-proxy:8080/openai/v1"
+    assert e["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_123"
+    assert e["MEETNOTES_TRANSCRIPTION_MODEL"] == "whisper-large-v3-turbo"
+
+
+def test_recording_transcription_follows_local_whisper_and_custom(sh):
+    sh("set_transcription groq gsk_1 && sync_recording_transcription"
+       " && set_transcription local && sync_recording_transcription")
+    e = load_env_file(sh.env_file)
+    assert e["MEETNOTES_TRANSCRIPTION_URL"] == "http://whisper:8000/v1"
+    assert "MEETNOTES_TRANSCRIPTION_TOKEN" not in e
+    assert e["MEETNOTES_TRANSCRIPTION_MODEL"] == "Systran/faster-whisper-small"
+    sh("set_transcription custom https://stt.example/ '' '' && sync_recording_transcription")
+    e = load_env_file(sh.env_file)
+    assert e["MEETNOTES_TRANSCRIPTION_URL"] == "https://stt.example/v1"
+    assert e["MEETNOTES_TRANSCRIPTION_MODEL"] == "whisper-1"
+
+
+def test_recording_transcription_needs_vexa_settings_first(sh):
+    sh("sync_recording_transcription")
+    assert not sh.env_file.exists() or "MEETNOTES_TRANSCRIPTION_URL" not in load_env_file(
+        sh.env_file)
+
+
+def test_setup_creates_the_ingest_token_once():
+    text = SCRIPT.read_text()
+    assert 'ensure_secret "$ENV_FILE" MEETNOTES_INGEST_TOKEN' in text
+    assert text.index("sync_recording_transcription\n  choose_claude") > 0

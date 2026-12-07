@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from meetnotes.config import (
     DEFAULT_BOT_NAME,
     DEFAULT_MODEL,
+    DEFAULT_TRANSCRIPTION_URL,
     HOSTED_VEXA_URL,
     PROVIDERS,
     SELF_HOSTED_VEXA_URL,
@@ -20,11 +22,19 @@ from meetnotes.config import (
 from meetnotes.http import DEFAULT_TIMEOUT, error_detail, new_session
 from meetnotes.sinks.base import SinkError
 from meetnotes.sinks.notion import Database, create_database, resolve_database
+from meetnotes.transcription import TranscriptionClient, TranscriptionError
 from meetnotes.vexa import VexaClient, VexaError
 
 Ask = Callable[[str, "str | None", bool], str]
 MAX_TRIES = 3
 ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models/"
+# Settings for `meetnotes record` kept as they are when setup runs again (the local stack's
+# transcription ones are written by scripts/setup-local.sh).
+RECORDING_KEYS = (
+    "MEETNOTES_TRANSCRIPTION_URL", "MEETNOTES_TRANSCRIPTION_MODEL", "MEETNOTES_INGEST_PORT",
+    "MEETNOTES_INGEST_URL", "MEETNOTES_SPEAKER_NAME", "MEETNOTES_RECORD_IDLE_MINUTES",
+    "MEETNOTES_RECORDINGS_DIR", "MEETNOTES_MIC_DEVICE", "MEETNOTES_SYSTEM_DEVICE",
+)
 
 CALENDAR_NAME = "meetnotes bot calendar"
 
@@ -253,6 +263,41 @@ class _Wizard:
             folder = self.ask("MEETNOTES_MARKDOWN_DIR", "Markdown folder", "./notes")
             self.values["MEETNOTES_MARKDOWN_DIR"] = folder
 
+    def recording(self) -> None:
+        """`meetnotes record`: a token for the ingest endpoint, and a transcription key."""
+        self.out("\nRecording from your computer (meetnotes record)\n"
+                 "------------------------------------------------")
+        self.values["MEETNOTES_INGEST_TOKEN"] = (self.env.get("MEETNOTES_INGEST_TOKEN")
+                                                 or secrets.token_hex(32))
+        for key in RECORDING_KEYS:
+            if self.env.get(key):
+                self.values[key] = self.env[key]
+        token = self.env.get("MEETNOTES_TRANSCRIPTION_TOKEN")
+        url = self.env.get("MEETNOTES_TRANSCRIPTION_URL") or DEFAULT_TRANSCRIPTION_URL
+        if self.local or token or url != DEFAULT_TRANSCRIPTION_URL:
+            if token:
+                self.values["MEETNOTES_TRANSCRIPTION_TOKEN"] = token
+            self.out("  ✓ Recordings are transcribed with " + url)
+            return
+        self.out("  Recordings are transcribed with Groq (https://console.groq.com/keys).")
+        for _ in range(MAX_TRIES if self.interactive else 1):
+            key = self.ask("MEETNOTES_TRANSCRIPTION_TOKEN",
+                           "Groq API key for recordings (optional, Enter to skip)",
+                           secret=True, required=False)
+            if not key:
+                self.out("  Skipped: `meetnotes record` works once "
+                         "MEETNOTES_TRANSCRIPTION_TOKEN is set.")
+                return
+            try:
+                TranscriptionClient(url, key, "", session=self.session).check()
+            except TranscriptionError as exc:
+                self.out(f"  ✗ {exc}")
+                continue
+            self.out("  ✓ OK")
+            self.values["MEETNOTES_TRANSCRIPTION_TOKEN"] = key
+            return
+        self.out("  Skipped: the key did not work; set MEETNOTES_TRANSCRIPTION_TOKEN later.")
+
     def notion_table(self, token: str) -> Database | None:
         """Ask for an existing table (or a page holding one); None means create a new one."""
         prompt = ("Link to your Notion table, or to the page that contains it "
@@ -311,6 +356,7 @@ class _Wizard:
         self.calendar(vexa)
         self.provider()
         self.outputs()
+        self.recording()
         if self.missing:
             raise SetupError("Missing values: " + ", ".join(dict.fromkeys(self.missing)))
         for key in ("MEETNOTES_NOTES_LANGUAGE", "MEETNOTES_PROMPT_FILE", "MEETNOTES_DB_PATH",

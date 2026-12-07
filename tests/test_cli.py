@@ -223,6 +223,47 @@ def test_setup_keeps_compose_keys(tmp_path, local):
     assert saved["COMPOSE_PROFILES"] == "whisper"
 
 
+def test_setup_generates_and_keeps_the_ingest_token(tmp_path):
+    env_file = tmp_path / ".env"
+    s = anthropic_ok(vexa_ok(FakeSession()))
+    run_setup(env_file, ScriptedAsk(BASE_ANSWERS), session=s, out=lambda *a: None)
+    token = load_env_file(env_file)["MEETNOTES_INGEST_TOKEN"]
+    assert len(token) == 64
+    run_setup(env_file, ScriptedAsk(BASE_ANSWERS), session=s, out=lambda *a: None)
+    assert load_env_file(env_file)["MEETNOTES_INGEST_TOKEN"] == token
+
+
+def test_setup_asks_an_optional_groq_key_for_recordings(tmp_path):
+    s = anthropic_ok(vexa_ok(FakeSession())).route("GET", "api.groq.com/openai/v1/models",
+                                                    json={"data": []})
+    ask = ScriptedAsk({**BASE_ANSWERS, "Groq API key": "gsk_1"})
+    values = run_setup(tmp_path / ".env", ask, session=s, out=lambda *a: None)
+    assert values["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_1"
+    assert any("Groq" in p and secret for p, _, secret in ask.prompts)
+    assert s.calls_to("GET", "groq.com")[0].headers["Authorization"] == "Bearer gsk_1"
+    skipped = run_setup(tmp_path / "b.env", ScriptedAsk(BASE_ANSWERS), session=s,
+                        out=lambda *a: None)
+    assert "MEETNOTES_TRANSCRIPTION_TOKEN" not in skipped  # optional
+
+
+def test_setup_local_keeps_the_scripts_recording_settings(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MEETNOTES_INGEST_TOKEN=abc\n"
+                        "MEETNOTES_TRANSCRIPTION_URL=http://groq-proxy:8080/openai/v1\n"
+                        "MEETNOTES_TRANSCRIPTION_TOKEN=gsk_x\n"
+                        "MEETNOTES_TRANSCRIPTION_MODEL=whisper-large-v3-turbo\n"
+                        "MEETNOTES_SPEAKER_NAME=Carlos\n")
+    ask = ScriptedAsk({"iCal": ICS, "Outputs": "markdown"})
+    run_setup(env_file, ask, session=vexa_ok(FakeSession()), out=lambda *a: None,
+              env=LOCAL_ENV, local=True)
+    saved = load_env_file(env_file)
+    assert saved["MEETNOTES_INGEST_TOKEN"] == "abc"
+    assert saved["MEETNOTES_TRANSCRIPTION_URL"] == "http://groq-proxy:8080/openai/v1"
+    assert saved["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_x"
+    assert saved["MEETNOTES_SPEAKER_NAME"] == "Carlos"
+    assert not any("groq" in p.lower() for p, _, _ in ask.prompts)
+
+
 def test_cli_setup_has_local_flag():
     assert cli.build_parser().parse_args(["setup", "--local"]).local is True
     assert cli.build_parser().parse_args(["setup"]).local is False

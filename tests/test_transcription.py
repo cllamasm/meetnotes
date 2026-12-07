@@ -97,3 +97,4 @@ def test_settings_defaults_and_overrides(tmp_path):
                                "MEETNOTES_RECORDINGS_DIR": str(tmp_path)}, env_file=None)
     assert s.transcription_url == "http://whisper:8000/v1"
     assert s.speaker_name == "Carlos" and s.recordings_path == tmp_path
+    assert Settings(ingest_port=19000).ingest_url == "http://127.0.0.1:19000"

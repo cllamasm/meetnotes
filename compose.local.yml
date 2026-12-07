@@ -6,8 +6,10 @@
 # which writes vexa.env and .env (with COMPOSE_FILE=compose.local.yml, so a bare
 # `docker compose` uses this file). Then: docker compose up -d
 #
-# Only the Vexa API (127.0.0.1:18056) and the bot's screen (127.0.0.1:16080, used to sign the
-# bot in to Google) are published, and only on this computer.
+# Only the Vexa API (127.0.0.1:18056), the bot's screen (127.0.0.1:16080, used to sign the
+# bot in to Google) and meetnotes' recording endpoint (127.0.0.1:18090, where
+# `meetnotes record` sends audio; it needs MEETNOTES_INGEST_TOKEN) are published, and only on
+# this computer.
 name: meetnotes
 
 services:
@@ -131,6 +133,10 @@ services:
       MEETNOTES_PROVIDER: ${MEETNOTES_PROVIDER:-claude-cli}   # set in .env by setup-local.sh
       MEETNOTES_DB_PATH: /data/meetnotes.db
       MEETNOTES_MARKDOWN_DIR: /data/notes
+      MEETNOTES_RECORDINGS_DIR: /data/recordings   # audio from `meetnotes record`
+    ports:
+      # `meetnotes record` on this computer -> the recording endpoint (this computer only)
+      - "127.0.0.1:${MEETNOTES_INGEST_PORT:-18090}:${MEETNOTES_INGEST_PORT:-18090}"
     volumes:
       - ./data:/data
       - meetnotes-home:/home/meetnotes   # the Claude Code login
