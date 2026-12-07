@@ -577,7 +577,7 @@ Then:
   docker compose exec meetnotes meetnotes status
 
 To take notes of a call without a bot, record it from this computer (from this folder):
-  pipx install './[record]'   (once)   then   meetnotes record   (Ctrl+C to finish)
+  pipx install '.[record]'   (once)   then   meetnotes record   (Ctrl+C to finish)
 
 The bot joins meetings from this computer: it must be on and awake at meeting time.
 On macOS, enable Docker Desktop > Settings > General > "Start Docker Desktop when you sign in"

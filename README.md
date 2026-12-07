@@ -20,6 +20,9 @@ calendar invite ─► Vexa bot joins ─► transcript ─► Claude writes not
 - **Notes in the meeting's language**, never with invented owners or dates.
 - **Reliable:** each meeting is processed once; failures are visible in `meetnotes status`
   and retried.
+- **No bot needed, too.** For calls a bot cannot join (Slack, WhatsApp, in person...),
+  `meetnotes record` records your own computer's microphone and system audio, and the
+  recording gets the same notes. See [Record from your computer](#record-from-your-computer-no-bot).
 
 ## Install with an AI agent
 
@@ -80,9 +83,11 @@ You need: Python 3.11+ (or Docker), a [Vexa API key](https://vexa.ai), an
 |---|---|
 | `meetnotes setup` | Interactive setup; validates keys, registers the bot calendar in Vexa, writes `.env`. `--non-interactive` reads every value from environment variables. |
 | `meetnotes run` | The worker: polls Vexa for finished meetings and publishes notes. `--backfill` also processes meetings that ended before the first run. |
-| `meetnotes process ID [--force]` | Process (or re-process) one Vexa meeting now. |
+| `meetnotes process ID [--force]` | Process (or re-process) one meeting now: a Vexa id (`42`), or `local:ID` for a recording. |
 | `meetnotes status` | Recent meetings, their state, where the notes went, and errors. |
-| `meetnotes doctor` | Checks the configuration, Vexa, the bot calendar, the Claude key and the outputs. |
+| `meetnotes doctor` | Checks the configuration, Vexa, the bot calendar, the Claude key, the outputs and the transcription of recordings. `--record` checks only `meetnotes record` on this computer: the recording endpoint and the audio devices. |
+| `meetnotes record [--title T] [--language L]` | Records this computer's microphone and system audio until Ctrl+C, and sends it to meetnotes (no bot). `--flush` sends audio left over from earlier recordings. |
+| `meetnotes stop` | Stops a running `meetnotes record` from another terminal. |
 
 All commands accept `--env-file PATH` (default `.env`).
 
@@ -114,7 +119,8 @@ are ignored unless you pass `--backfill`.
 - *Your own table:* paste the link to the table, or to the page that contains it. Each
   meeting becomes a new row. meetnotes fills the columns your table has: the title column
   (whatever it is called) and any of `Date` (date), `Attendees`, `Duration (min)` (number),
-  `Meeting link` (url) and `Vexa ID` (number). Anything without a column is written at the
+  `Meeting link` (url) and `Vexa ID` (number; left empty for recordings made with
+`meetnotes record`). Anything without a column is written at the
   top of the page. An `Attendees` column can be a person, multi-select or text column; for a
   person column, attendees are matched to Notion users by name or email, which needs the
   integration's *Read user information including email addresses* capability.
@@ -125,7 +131,107 @@ questions, and the full transcript in a collapsed *Transcript* toggle.
 
 **Markdown.** One file per meeting, `YYYY-MM-DD-<title>-<vexa id>.md`, with YAML
 front-matter (title, date, attendees, meeting_url, vexa_id), the same sections, and the
-transcript at the end.
+transcript at the end. Recordings made with `meetnotes record` are named
+`YYYY-MM-DD-<title>-local-<id>.md` and have `local_id` instead of `vexa_id`.
+
+## Record from your computer (no bot)
+
+For calls where you cannot or do not want to add a bot (Slack huddles, WhatsApp, a phone
+call through your computer, a meeting in a room), meetnotes can record **your own
+computer**: your microphone (you) and the system audio (everyone else in the call). The
+recording goes through the same pipeline as the bot's: transcription, Claude, Notion or
+Markdown.
+
+```bash
+docker compose up -d      # as usual; meetnotes keeps running
+meetnotes record          # on your computer, when the call starts
+# ... the call ...
+Ctrl+C                    # when it ends; the notes follow a few minutes later
+```
+
+> **Consent.** No bot joins the call, so nobody sees that it is being recorded. Tell the
+> other participants that you are recording and transcribing it, and ask for their consent
+> where the law requires it.
+
+**How it works.** Docker cannot hear your computer's audio, so recording is split in two:
+
+- `meetnotes record` runs on your computer. It records two tracks, microphone and system
+  audio, cuts them into 30-second chunks and sends them to meetnotes as it goes. Each chunk
+  is written to disk first and deleted only once meetnotes has it: if the container is down,
+  nothing is lost; the chunks are resent when it answers (or later with
+  `meetnotes record --flush`). It needs no Groq, Anthropic or Notion keys.
+- The meetnotes container receives the chunks on `127.0.0.1:18090` (only reachable from
+  your computer, and only with `MEETNOTES_INGEST_TOKEN`), transcribes each one as it arrives,
+  and keeps the audio and transcripts in `data/recordings`. When the recording ends (Ctrl+C,
+  `meetnotes stop`, or 30 minutes without audio), it writes the notes like for any meeting.
+  `meetnotes status` lists recordings as `local:ID`; re-run one with
+  `meetnotes process local:ID --force`.
+
+In the transcript you appear under `MEETNOTES_SPEAKER_NAME` (default `Me`) and everyone
+else as `Others`: the system audio is a single mix, so the people in it cannot be told
+apart. Claude names the meeting (`--title "..."` sets the title yourself) and detects the
+language (`--language es` sets it).
+
+### Install
+
+1. Set up and start meetnotes as usual (`bash scripts/setup-local.sh`, or `meetnotes setup`
+   and `docker compose up -d`). Setup writes `MEETNOTES_INGEST_TOKEN` to `.env`.
+   - All-local stack: recordings use the same transcription as the bot.
+   - Otherwise: give setup a Groq API key for recordings
+     (<https://console.groq.com/keys>), or set the `MEETNOTES_TRANSCRIPTION_*` variables
+     below, and recreate the container (`docker compose up -d`).
+2. Install the recorder on your computer, with the `record` extra (it adds the `soundcard`
+   and `numpy` libraries, which the Docker image does not need):
+
+   ```bash
+   pipx install 'meetnotes[record] @ git+https://github.com/cllamasm/meetnotes'
+   # or, from a clone of this repository:  pipx install '.[record]'
+   ```
+
+3. Set up the system audio for your operating system (below), then check everything:
+
+   ```bash
+   meetnotes doctor --record
+   ```
+
+Run `meetnotes record` from the folder with meetnotes' `.env` (it reads
+`MEETNOTES_INGEST_TOKEN` from there), or pass `--env-file PATH`.
+
+### System audio on each operating system
+
+**Windows.** Nothing to set up: meetnotes records the default output device through WASAPI
+loopback. Start recording after choosing the speakers or headphones the call plays on.
+
+**Linux.** Works with PulseAudio, or PipeWire with `pipewire-pulse` (the default on current
+desktops): meetnotes records the *monitor* of the default output. `pactl list short sources`
+should list a `....monitor` source. The `soundcard` library needs `libpulse`
+(`sudo apt install libpulse0` on Debian/Ubuntu if it is missing).
+
+**macOS.** macOS cannot record system audio by itself; the free virtual device
+[BlackHole](https://existential.audio/blackhole/) provides it, and a *Multi-Output Device*
+sends the sound both to your speakers or headphones (so you still hear the call) and to
+BlackHole (so meetnotes records it):
+
+1. Install BlackHole 2ch: `brew install blackhole-2ch` (or the installer from
+   <https://existential.audio/blackhole/>). Restart the computer if it does not show up.
+2. Open **Audio MIDI Setup** (Applications > Utilities).
+3. Click **+** at the bottom left > **Create Multi-Output Device**.
+4. In the new device, tick your speakers or headphones **and** *BlackHole 2ch*. Set your
+   speakers or headphones as the **Primary Device**, and tick **Drift Correction** for
+   BlackHole 2ch.
+5. Before a call: **System Settings > Sound > Output** > *Multi-Output Device* (or
+   Option-click the volume icon in the menu bar). macOS cannot change the volume of a
+   Multi-Output Device with the keyboard; use the call app's volume, or set the output back
+   to your speakers after the call.
+6. In the call app, leave the microphone as your real microphone. meetnotes finds BlackHole
+   by name (`MEETNOTES_SYSTEM_DEVICE` chooses another device).
+
+The first recording asks for permission to use the microphone: allow it for your terminal.
+
+**Tips.** Use headphones: with speakers, your microphone also picks up the other people,
+who then appear twice in the transcript (once as you). Pick other devices with
+`MEETNOTES_MIC_DEVICE` / `MEETNOTES_SYSTEM_DEVICE` (part of the name, as
+`meetnotes doctor --record` shows them).
 
 ## Everything on your computer
 
@@ -227,6 +333,16 @@ only, so if meetnotes runs in Docker on the same machine, uncomment
 | `MEETNOTES_GAP_MINUTES` | `5` | Warn when the transcript has this many minutes without speech |
 | `MEETNOTES_DB_PATH` | `./meetnotes.db` | State database |
 | `LOG_LEVEL` | `INFO` | Logging level |
+| `MEETNOTES_INGEST_TOKEN` | — | Token of the recording endpoint (`meetnotes record`); generated by setup. Without it, recording is off |
+| `MEETNOTES_INGEST_PORT` | `18090` | Port of the recording endpoint (published on `127.0.0.1` only) |
+| `MEETNOTES_INGEST_URL` | `http://127.0.0.1:<port>` | Where `meetnotes record` sends audio |
+| `MEETNOTES_TRANSCRIPTION_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible speech-to-text for recordings (`…/audio/transcriptions`); e.g. `http://whisper:8000/v1` or `http://groq-proxy:8080/openai/v1` in the all-local stack |
+| `MEETNOTES_TRANSCRIPTION_TOKEN` | — | Its API key (a Groq key by default) |
+| `MEETNOTES_TRANSCRIPTION_MODEL` | `whisper-large-v3-turbo` | Its model |
+| `MEETNOTES_SPEAKER_NAME` | `Me` | Your name in transcripts of recordings |
+| `MEETNOTES_MIC_DEVICE` / `MEETNOTES_SYSTEM_DEVICE` | system default / loopback, BlackHole on macOS | Audio devices `meetnotes record` uses (part of the name) |
+| `MEETNOTES_RECORD_IDLE_MINUTES` | `30` | A recording with no audio for this long counts as finished |
+| `MEETNOTES_RECORDINGS_DIR` | `recordings` next to the database | Where the container keeps recorded audio |
 
 **`claude-cli` provider.** Uses a Claude Code login (`claude -p`), and so your Claude
 subscription, instead of an API key. It is meant for personal use: on your own machine with a
@@ -239,7 +355,12 @@ container. Not for a deployment other people use.
   notes) and to the outputs you choose. Nothing else is sent anywhere.
 - Keys live only in `.env`, which is written with `0600` permissions and is git-ignored.
   meetnotes never logs keys.
-- Inform participants that the meeting is recorded and transcribed.
+- Inform participants that the meeting is recorded and transcribed. With
+  `meetnotes record` no bot is visible, so telling them is up to you.
+- Audio from `meetnotes record` goes from your computer only to your meetnotes container
+  (on `127.0.0.1`), then to the transcription service you configured. The container keeps it
+  in `data/recordings` so a recording can be processed again; delete old folders there when
+  you no longer need them.
 
 ## Limitations
 
@@ -247,12 +368,15 @@ container. Not for a deployment other people use.
 - The bot cannot post in the meeting chat, so its name is how participants know it records.
 - Completed meetings are found by polling, not webhooks, so notes arrive a few minutes
   after the meeting ends.
+- `meetnotes record` hears the other participants as one mixed track, so they all appear
+  as `Others`. A word spoken across two 30-second chunks may be cut.
 
 ## Roadmap
 
 - More note writers (OpenAI, Gemini) and destinations (Google Docs, email) behind the same
   small interfaces (`providers/`, `sinks/`).
 - A webhook receiver for Vexa's `meeting.completed` event, replacing polling.
+- `meetnotes record` taking the title and attendees from the calendar event in progress.
 
 ## Development
 
