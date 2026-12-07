@@ -405,3 +405,87 @@ def test_labels_round_trip():
 
     assert label(7) == "7" and label(7, "local") == "local:7"
     assert parse_label("7") == (7, "vexa") and parse_label("local:7") == (7, "local")
+
+
+def test_local_recording_goes_through_the_same_pipeline(tmp_path):
+    from audio import wav
+
+    from meetnotes.local_sessions import LocalSessions
+
+    local = LocalSessions(tmp_path / "state.db", tmp_path / "rec")
+    uuid = "local-session-0001"
+    lid = local.create(uuid, NOW - timedelta(minutes=20), speakers={"mic": "Carlos"})
+    local.add_chunk(uuid, "mic", 0, 0, wav())
+    local.add_chunk(uuid, "system", 0, 0, wav())
+    for c in local.pending_chunks(NOW):
+        text = WORDS if c.track == "system" else "hola a todos"
+        local.save_transcript(c, [{"start": 1 if c.track == "mic" else 3, "end": 9,
+                                   "text": text}], "es")
+    local.finish(uuid, NOW - timedelta(minutes=1))  # no settle wait for recordings
+    vexa = FakeVexa()
+    vexa.add(lid)  # a Vexa meeting with the same id must not clash
+    sink = FakeSink("markdown")
+    provider = FakeProvider()
+    w, store, _ = make(tmp_path, vexa=vexa, provider=provider, sinks=[sink])
+    w.local = local
+    w.tick()
+    assert store.get(lid, source="local")["status"] == "done"
+    assert store.get(lid)["status"] == "done"  # the Vexa one, separately
+    notes = next(n for n in sink.published if n.attendees == ["Carlos", "Others"])
+    assert notes.title == "Suggested title"  # no --title: Claude's suggestion
+    assert notes.language == "es" and notes.duration_minutes == 19
+    assert provider.calls == 2
+    w.tick()
+    assert provider.calls == 2  # idempotent
+    assert w.process_meeting(lid, force=True, source="local") == "done"
+    assert provider.calls == 3
+
+
+def test_local_recording_with_title_keeps_it(tmp_path):
+    from audio import wav
+
+    from meetnotes.local_sessions import LocalSessions
+
+    local = LocalSessions(tmp_path / "state.db", tmp_path / "rec")
+    local.create("local-session-0002", NOW - timedelta(minutes=5), title="1:1 with Ana")
+    local.add_chunk("local-session-0002", "mic", 0, 0, wav())
+    local.save_transcript(local.pending_chunks(NOW)[0],
+                          [{"start": 0, "end": 5, "text": WORDS}], "en")
+    local.finish("local-session-0002", NOW)
+    sink = FakeSink("markdown")
+    w, store, _ = make(tmp_path, sinks=[sink])
+    w.local = local
+    w.tick()
+    assert sink.published[0].title == "1:1 with Ana"
+
+
+def test_local_recording_without_speech_is_skipped_with_a_hint(tmp_path):
+    from meetnotes.local_sessions import LocalSessions
+
+    local = LocalSessions(tmp_path / "state.db", tmp_path / "rec")
+    lid = local.create("local-session-0003", NOW)
+    local.finish("local-session-0003", NOW)
+    w, store, _ = make(tmp_path)
+    w.local = local
+    w.tick()
+    row = store.get(lid, source="local")
+    assert row["status"] == "skipped" and "doctor --record" in row["error"]
+
+
+def test_local_errors_do_not_stop_vexa(tmp_path):
+    class Broken:
+        def ready(self, now):
+            raise RuntimeError("disk full")
+
+    vexa = FakeVexa()
+    vexa.add(1)
+    w, store, _ = make(tmp_path, vexa=vexa)
+    w.local = Broken()
+    w.tick()
+    assert store.get(1)["status"] == "done"
+
+
+def test_local_without_ingest_fails_clearly(tmp_path):
+    w, store, _ = make(tmp_path)
+    assert w.process_meeting(3, source="local") == "failed"
+    assert "MEETNOTES_INGEST_TOKEN" in store.get(3, source="local")["error"]
