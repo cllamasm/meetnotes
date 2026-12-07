@@ -37,9 +37,10 @@ log = logging.getLogger("meetnotes.record")
 RATE = 16000
 CHUNK_SECONDS = 30
 POLL_SECONDS = 0.1
-# A source this far behind the clock delivered nothing (e.g. WASAPI loopback while nothing
-# plays): the gap is filled with silence so both tracks keep the same timeline.
-MAX_LAG_SECONDS = 2.0
+# A source this far behind the clock delivered nothing (a loopback or monitor while nothing
+# plays: Windows and PulseAudio send no data then): the gap is filled with silence so both
+# tracks keep the same timeline. Devices deliver in blocks of well under a second.
+MAX_LAG_SECONDS = 1.0
 # A chunk whose loudest half second is below this RMS (int16, about -47 dBFS) is sent marked
 # silent and not transcribed: Whisper invents text over silence.
 SILENCE_RMS = 150
@@ -293,10 +294,13 @@ class _Track(threading.Thread):
         try:
             self.source.start()
             t0 = self.clock()
-            while not self.stop_event.is_set():
-                data = self.source.read()
+            while True:
+                stopping = self.stop_event.is_set()
+                data = b"" if stopping else self.source.read()
                 behind = int((self.clock() - t0) * RATE) * 2 - received - len(data)
-                if behind > MAX_LAG_SECONDS * RATE * 2:
+                # While recording, fill a stall; when stopping, fill up to now, so both
+                # tracks end at the same time.
+                if behind > (0 if stopping else MAX_LAG_SECONDS * RATE * 2):
                     pad = behind - behind % 2
                     buf += b"\0" * pad
                     received += pad
@@ -307,6 +311,8 @@ class _Track(threading.Thread):
                                   bytes(buf[:self.chunk_bytes]))
                     del buf[:self.chunk_bytes]
                     idx += 1
+                if stopping:
+                    break
                 if not data:
                     time.sleep(POLL_SECONDS)
             if len(buf) >= RATE * 2:  # the last partial chunk, if at least a second long
