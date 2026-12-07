@@ -12,6 +12,9 @@ HOSTED_VEXA_URL = "https://api.cloud.vexa.ai"
 SELF_HOSTED_VEXA_URL = "http://localhost:18056"
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_BOT_NAME = "Notetaker (recording)"
+DEFAULT_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1"
+DEFAULT_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
+DEFAULT_INGEST_PORT = 18090
 PROVIDERS = ("anthropic", "claude-cli")
 SINKS = ("notion", "markdown")
 
@@ -34,6 +37,16 @@ ENV_MAP: dict[str, str] = {
     "MEETNOTES_GAP_MINUTES": "gap_minutes",
     "MEETNOTES_DB_PATH": "db_path",
     "LOG_LEVEL": "log_level",
+    # Recording from your computer (`meetnotes record`)
+    "MEETNOTES_INGEST_TOKEN": "ingest_token",
+    "MEETNOTES_INGEST_PORT": "ingest_port",
+    "MEETNOTES_INGEST_URL": "ingest_url",
+    "MEETNOTES_RECORDINGS_DIR": "recordings_dir",
+    "MEETNOTES_RECORD_IDLE_MINUTES": "record_idle_minutes",
+    "MEETNOTES_TRANSCRIPTION_URL": "transcription_url",
+    "MEETNOTES_TRANSCRIPTION_TOKEN": "transcription_token",
+    "MEETNOTES_TRANSCRIPTION_MODEL": "transcription_model",
+    "MEETNOTES_SPEAKER_NAME": "speaker_name",
 }
 
 
@@ -91,6 +104,16 @@ class Settings(BaseModel):
     gap_minutes: int = 5
     db_path: Path = Path("./meetnotes.db")
     log_level: str = "INFO"
+    # Recording from your computer: the ingest endpoint runs in the worker when a token is set.
+    ingest_token: str | None = None
+    ingest_port: int = DEFAULT_INGEST_PORT
+    ingest_url: str = f"http://127.0.0.1:{DEFAULT_INGEST_PORT}"  # where `record` sends audio
+    recordings_dir: Path | None = None  # default: "recordings" next to the database
+    record_idle_minutes: int = 30
+    transcription_url: str = DEFAULT_TRANSCRIPTION_URL
+    transcription_token: str | None = None
+    transcription_model: str = DEFAULT_TRANSCRIPTION_MODEL
+    speaker_name: str = "Me"
 
     @field_validator("sinks", mode="before")
     @classmethod
@@ -99,15 +122,20 @@ class Settings(BaseModel):
             return [s.strip().lower() for s in v.split(",") if s.strip()]
         return v
 
-    @field_validator("vexa_base_url")
+    @field_validator("vexa_base_url", "ingest_url", "transcription_url")
     @classmethod
     def _strip_slash(cls, v: str) -> str:
         return v.rstrip("/")
 
-    @field_validator("prompt_file", mode="before")
+    @field_validator("prompt_file", "recordings_dir", mode="before")
     @classmethod
-    def _empty_prompt_file(cls, v):
+    def _empty_path(cls, v):
         return v or None
+
+    @property
+    def recordings_path(self) -> Path:
+        """Where the ingest endpoint keeps recorded audio and its transcripts."""
+        return Path(self.recordings_dir or Path(self.db_path).parent / "recordings")
 
     @classmethod
     def from_env(

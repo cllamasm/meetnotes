@@ -38,6 +38,8 @@ class Call:
     headers: dict
     params: dict | None
     json: Any
+    data: Any = None
+    files: Any = None
 
 
 @dataclass
@@ -67,7 +69,8 @@ class FakeSession:
         return self
 
     def request(self, method, url, headers=None, params=None, json=None, timeout=None, **kw):
-        call = Call(method.upper(), url, {**self.headers, **(headers or {})}, params, json)
+        call = Call(method.upper(), url, {**self.headers, **(headers or {})}, params, json,
+                    kw.get("data"), kw.get("files"))
         self.calls.append(call)
         for r in self.routes:
             if r.method == call.method and r.fragment in url:
@@ -86,3 +89,30 @@ class FakeSession:
 
     def calls_to(self, method: str, fragment: str) -> list[Call]:
         return [c for c in self.calls if c.method == method.upper() and fragment in c.url]
+
+
+class FakeTranscriber:
+    """Stand-in for meetnotes.transcription.TranscriptionClient.
+
+    Each call returns one segment per second of `text_for(audio)` words, or raises the next
+    error queued in `errors` (an exception instance)."""
+
+    def __init__(self, text="hello there", language="en", errors=None):
+        self.text = text
+        self.language = language
+        self.errors = list(errors or [])
+        self.calls: list[dict] = []
+
+    def transcribe(self, audio: bytes, filename: str = "audio.wav", language=None):
+        from meetnotes.transcription import Transcript
+
+        self.calls.append({"bytes": len(audio), "filename": filename, "language": language})
+        if self.errors:
+            raise self.errors.pop(0)
+        text = self.text(audio) if callable(self.text) else self.text
+        segs = [{"start": 1.0, "end": 4.0, "text": text}] if text else []
+        return Transcript(segs, language or self.language)
+
+    def check(self):
+        if self.errors:
+            raise self.errors.pop(0)
