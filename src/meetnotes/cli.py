@@ -44,7 +44,31 @@ def _build_worker(settings: Settings, backfill: bool = False):
 
     vexa = VexaClient(settings.vexa_base_url, settings.vexa_api_key or "")
     return Worker(settings, vexa, get_provider(settings), get_sinks(settings),
-                  Store(settings.db_path), backfill=backfill)
+                  Store(settings.db_path), backfill=backfill, local=_local_sessions(settings))
+
+
+def _local_sessions(settings: Settings):
+    """Local recordings, when the ingest endpoint is enabled (MEETNOTES_INGEST_TOKEN)."""
+    if not settings.ingest_token:
+        return None
+    from meetnotes.local_sessions import LocalSessions
+
+    return LocalSessions(settings.db_path, settings.recordings_path,
+                         settings.record_idle_minutes)
+
+
+def _start_ingest(settings: Settings, sessions):
+    from meetnotes.ingest import IngestServer, IngestService
+    from meetnotes.transcription import TranscriptionClient
+
+    if "api.groq.com" in settings.transcription_url and not settings.transcription_token:
+        log.warning("MEETNOTES_TRANSCRIPTION_TOKEN is not set: recordings from "
+                    "`meetnotes record` cannot be transcribed by Groq.")
+    transcriber = TranscriptionClient(settings.transcription_url,
+                                      settings.transcription_token,
+                                      settings.transcription_model)
+    service = IngestService(sessions, settings.ingest_token, transcriber)
+    return IngestServer(service, port=settings.ingest_port).start()
 
 
 def _check_config(settings: Settings) -> bool:
@@ -77,6 +101,14 @@ def cmd_run(args) -> int:
     if not _check_config(settings):
         return 2
     worker = _build_worker(settings, backfill=args.backfill)
+    ingest = None
+    if worker.local is not None:
+        try:
+            ingest = _start_ingest(settings, worker.local)
+        except OSError as exc:
+            log.error("Cannot start the recording endpoint on port %s: %s",
+                      settings.ingest_port, exc)
+            return 1
     stop = threading.Event()
 
     def _stop(signum, _frame):
@@ -86,6 +118,8 @@ def cmd_run(args) -> int:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     worker.run_forever(stop)
+    if ingest is not None:
+        ingest.stop()
     return 0
 
 

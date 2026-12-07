@@ -378,3 +378,22 @@ def test_notion_id_uses_the_table_not_the_view(value):
     from meetnotes.wizard import notion_id
 
     assert notion_id(value) == "3c4e9a27c976804a948cff4ad4285f83"
+
+
+def test_ingest_endpoint_is_enabled_by_its_token(clean_env, tmp_path):
+    import requests
+
+    from meetnotes.config import Settings
+
+    off = Settings(db_path=tmp_path / "s.db")
+    assert cli._local_sessions(off) is None
+    on = Settings(db_path=tmp_path / "s.db", ingest_token="x" * 32, ingest_port=0)
+    sessions = cli._local_sessions(on)
+    assert sessions.dir == tmp_path / "recordings"
+    server = cli._start_ingest(on, sessions)
+    try:
+        url = f"http://127.0.0.1:{server.port}/v1/ping"
+        assert requests.get(url, headers={"Authorization": "Bearer " + "x" * 32},
+                            timeout=5).status_code == 200
+    finally:
+        server.stop()

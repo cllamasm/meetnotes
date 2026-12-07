@@ -210,9 +210,9 @@ class LocalSessions:
             raise SessionError(f"unknown track {track!r} (use {' or '.join(TRACKS)})")
         if idx < 0 or offset < 0:
             raise SessionError("chunk index and offset must not be negative")
-        duration = wav_duration(audio)
         with self._lock:
             row = self._session(uuid)
+            duration = wav_duration(audio)
             known = self._db.execute(
                 "SELECT 1 FROM local_chunks WHERE session_id = ? AND track = ? AND idx = ?",
                 (row["id"], track, idx)).fetchone()
