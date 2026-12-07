@@ -17,6 +17,8 @@ dependencies = [
 keywords = ["meetings", "meeting-notes", "vexa", "claude", "notion", "transcription"]
 
 [project.optional-dependencies]
+# `meetnotes record` on your computer (not needed in Docker): pipx install 'meetnotes[record]'
+record = ["soundcard>=0.4.3", "numpy>=1.24"]
 dev = ["pytest>=8", "ruff>=0.5"]
 
 [project.scripts]

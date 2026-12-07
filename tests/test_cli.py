@@ -246,15 +246,6 @@ def test_wizard_non_interactive_ok(tmp_path):
     assert s.calls_to("POST", "/user/calendars")
 
 
-@pytest.fixture
-def clean_env(monkeypatch, tmp_path):
-    for key in list(os.environ):
-        if key.startswith(("VEXA_", "MEETNOTES_", "ANTHROPIC_", "NOTION_")) or key == "LOG_LEVEL":
-            monkeypatch.delenv(key, raising=False)
-    monkeypatch.chdir(tmp_path)
-    return monkeypatch
-
-
 def test_doctor_nonzero_on_missing_key(clean_env, tmp_path, capsys):
     code = cli.main(["doctor", "--env-file", str(tmp_path / "none.env")])
     out = capsys.readouterr().out

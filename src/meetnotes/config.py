@@ -47,6 +47,8 @@ ENV_MAP: dict[str, str] = {
     "MEETNOTES_TRANSCRIPTION_TOKEN": "transcription_token",
     "MEETNOTES_TRANSCRIPTION_MODEL": "transcription_model",
     "MEETNOTES_SPEAKER_NAME": "speaker_name",
+    "MEETNOTES_MIC_DEVICE": "mic_device",
+    "MEETNOTES_SYSTEM_DEVICE": "system_device",
 }
 
 
@@ -114,6 +116,8 @@ class Settings(BaseModel):
     transcription_token: str | None = None
     transcription_model: str = DEFAULT_TRANSCRIPTION_MODEL
     speaker_name: str = "Me"
+    mic_device: str | None = None  # default: the system's default microphone
+    system_device: str | None = None  # default: loopback of the default output / BlackHole
 
     @field_validator("sinks", mode="before")
     @classmethod

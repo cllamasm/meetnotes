@@ -1,4 +1,4 @@
-"""Command line interface: setup, run, process, status, doctor."""
+"""Command line interface: setup, run, process, status, doctor, record, stop."""
 
 from __future__ import annotations
 
@@ -265,11 +265,174 @@ def doctor(settings: Settings, session=None, out=print) -> int:
             ok(f"Markdown folder {folder} is writable")
         except OSError as exc:
             bad(f"Markdown folder {folder}: {exc}", "fix permissions or MEETNOTES_MARKDOWN_DIR")
+
+    if settings.ingest_token:
+        from meetnotes.transcription import TranscriptionClient, TranscriptionError
+
+        try:
+            TranscriptionClient(settings.transcription_url, settings.transcription_token,
+                                settings.transcription_model, session=session).check()
+            ok(f"Transcription for recordings works ({settings.transcription_url})")
+        except TranscriptionError as exc:
+            bad(f"Transcription for recordings: {exc}",
+                "check MEETNOTES_TRANSCRIPTION_URL and MEETNOTES_TRANSCRIPTION_TOKEN")
+        _check_recording_endpoint(settings, session, ok, bad,
+                                  lambda msg: out(f"· {msg}"), required=False)
+    else:
+        out("· Recording from your computer is off (MEETNOTES_INGEST_TOKEN is not set)")
+    return 1 if failures else 0
+
+
+def _check_recording_endpoint(settings: Settings, session, ok, bad, info,
+                              required: bool) -> None:
+    from meetnotes.recorder import IngestClient, IngestError
+
+    try:
+        IngestClient(settings.ingest_url, settings.ingest_token, session=session).ping()
+        ok(f"Recording endpoint answers at {settings.ingest_url}")
+    except IngestError as exc:
+        if exc.status == 401:
+            bad(f"Recording endpoint at {settings.ingest_url} refuses the token",
+                "use the same MEETNOTES_INGEST_TOKEN as the meetnotes container's .env")
+        elif required:
+            bad(f"Recording endpoint: {exc}",
+                "start meetnotes (docker compose up -d), or set MEETNOTES_INGEST_URL")
+        else:
+            info(f"Recording endpoint not reachable at {settings.ingest_url} (expected when "
+                 "doctor runs outside the running container)")
+
+
+def doctor_record(settings: Settings, session=None, out=print, devices=None) -> int:
+    """Checks for `meetnotes record` on this computer: endpoint, token and audio devices."""
+    failures = 0
+
+    def ok(msg):
+        out(f"✓ {msg}")
+
+    def bad(msg, fix=None):
+        nonlocal failures
+        failures += 1
+        out(f"✗ {msg}" + (f"\n    fix: {fix}" if fix else ""))
+
+    if not settings.ingest_token:
+        bad("MEETNOTES_INGEST_TOKEN is not set",
+            "run from the folder with meetnotes' .env (or pass --env-file), or set it")
+    else:
+        _check_recording_endpoint(settings, session, ok, bad, out, required=True)
+    if devices is None:
+        from meetnotes.audio_devices import describe as devices
+    try:
+        names = devices(settings.mic_device, settings.system_device)
+        ok(f"Microphone: {names['mic']}")
+        ok(f"System audio: {names['system']}")
+    except Exception as exc:  # noqa: BLE001 - DeviceError, or the sound system failing
+        bad(str(exc), "see the README, \"Record from your computer (no bot)\"")
     return 1 if failures else 0
 
 
 def cmd_doctor(args) -> int:
+    if args.record:
+        return doctor_record(_settings(args))
     return doctor(_settings(args))
+
+
+def cmd_record(args) -> int:
+    from meetnotes import recorder as rec
+
+    settings = _settings(args)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    url = args.server or settings.ingest_url
+    if not settings.ingest_token:
+        print("MEETNOTES_INGEST_TOKEN is not set. Run this from the folder with meetnotes' "
+              ".env (or pass --env-file PATH), or set the variable.", file=sys.stderr)
+        return 2
+    client = rec.IngestClient(url, settings.ingest_token)
+    spool = rec.Spool(rec.state_dir() / "spool")
+    uploader = rec.Uploader(client, spool)
+    try:
+        if args.flush:
+            return _report_upload(uploader.drain(rec.FINISH_TIMEOUT_SECONDS), spool)
+        try:
+            client.ping()
+        except rec.IngestError as exc:
+            if exc.fatal:
+                raise
+            print(f"! {exc}. Recording anyway: the audio is kept on disk until meetnotes "
+                  "answers.")
+    except rec.IngestError as exc:
+        print(f"Cannot use the recording endpoint: {exc}", file=sys.stderr)
+        print("Check MEETNOTES_INGEST_TOKEN matches the container's .env.", file=sys.stderr)
+        return 2
+
+    from meetnotes.audio_devices import DeviceError, open_sources
+
+    try:
+        sources = open_sources(settings.mic_device, settings.system_device)
+    except DeviceError as exc:
+        print(f"Cannot record: {exc}", file=sys.stderr)
+        return 2
+
+    info = rec.new_session_info(args.title, args.language, settings.speaker_name)
+    stop = threading.Event()
+    interrupted = []
+
+    def _stop(signum, _frame):
+        if interrupted:  # a second Ctrl+C: stop waiting for the upload
+            raise KeyboardInterrupt
+        interrupted.append(signum)
+        print("\nStopping; sending the last audio...")
+        stop.set()
+
+    signal.signal(signal.SIGINT, _stop)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _stop)
+    rec.stop_file().unlink(missing_ok=True)
+    rec.running_file().parent.mkdir(parents=True, exist_ok=True)
+    rec.running_file().write_text(info["id"])
+    print(f"● Recording. Microphone: {sources['mic'].device.name} (as "
+          f"{settings.speaker_name}); system audio: {sources['system'].device.name}.")
+    print("  No bot joins this call: tell the other participants you are recording.")
+    print("  Stop with Ctrl+C, or `meetnotes stop` in another terminal.")
+    try:
+        status = rec.Recorder(client, sources, spool, info, stop=stop).run(
+            should_stop=rec.stop_file().exists)
+    except KeyboardInterrupt:
+        print(f"Upload interrupted; the audio is kept in {spool.root}. Send it later with "
+              "`meetnotes record --flush`.")
+        return 130
+    except rec.IngestError as exc:
+        print(f"The recording endpoint refused the audio: {exc}. It is kept in "
+              f"{spool.root}; send it with `meetnotes record --flush`.", file=sys.stderr)
+        return 1
+    finally:
+        rec.running_file().unlink(missing_ok=True)
+        rec.stop_file().unlink(missing_ok=True)
+    return _report_upload(status, spool)
+
+
+def _report_upload(status, spool) -> int:
+    if status.finished:
+        names = ", ".join(status.finished)
+        print(f"✓ Sent. Notes for {names} follow in a few minutes "
+              "(see `meetnotes status`, or `docker compose exec meetnotes meetnotes status`).")
+    if spool.sessions():
+        print(f"! {status.waiting} chunks could not be sent yet ({status.error}). They are kept "
+              f"in {spool.root}; send them with `meetnotes record --flush` once meetnotes "
+              "is running.")
+        return 1
+    if not status.finished:
+        print("Nothing to send.")
+    return 0
+
+
+def cmd_stop(args) -> int:
+    from meetnotes.recorder import request_stop
+
+    if request_stop():
+        print("Asked the recording to stop; it finishes in a few seconds.")
+        return 0
+    print("No recording is running.", file=sys.stderr)
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -308,7 +471,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("doctor", parents=[common], help="check configuration and connections")
+    p.add_argument("--record", action="store_true",
+                   help="only check `meetnotes record` on this computer: the recording "
+                        "endpoint and the audio devices")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("record", parents=[common],
+                       help="record this computer's microphone and system audio (no bot)")
+    p.add_argument("--title", help="the meeting's title (default: Claude suggests one)")
+    p.add_argument("--language", help="spoken language code, e.g. es or en (default: detect)")
+    p.add_argument("--server", help="recording endpoint URL (default MEETNOTES_INGEST_URL, "
+                                    "http://127.0.0.1:18090)")
+    p.add_argument("--flush", action="store_true",
+                   help="only send audio left on disk by earlier recordings")
+    p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("stop", parents=[common], help="stop a running `meetnotes record`")
+    p.set_defaults(func=cmd_stop)
     return parser
 
 
