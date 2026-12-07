@@ -1,0 +1,180 @@
+# Everything on your own computer: Vexa Lite (meeting bot + API), optional local Whisper,
+# and meetnotes using your Claude subscription. Prepare it once with:
+#
+#   bash scripts/setup-local.sh
+#
+# which writes vexa.env and .env (with COMPOSE_FILE=compose.local.yml, so a bare
+# `docker compose` uses this file). Then: docker compose up -d
+#
+# Only the Vexa API (127.0.0.1:18056) and the bot's screen (127.0.0.1:16080, used to sign the
+# bot in to Google) are published, and only on this computer.
+name: meetnotes
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    env_file: vexa.env              # POSTGRES_PASSWORD
+    environment:
+      POSTGRES_DB: vexa
+      POSTGRES_USER: postgres
+      TZ: UTC
+      PGTZ: UTC
+    command: ["postgres", "-c", "idle_in_transaction_session_timeout=60000"]
+    volumes:
+      - vexa-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "vexa", "-q"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  # MinIO no longer publishes free images on Docker Hub; Chainguard's build is free (latest tag
+  # only), multi-arch and configured the same way.
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    user: "0:0"
+    env_file: vexa.env              # MINIO_ROOT_USER, MINIO_ROOT_PASSWORD
+    command: ["server", "/data"]
+    volumes:
+      - vexa-miniodata:/data
+
+  minio-init:                       # run by setup-local.sh: creates the bucket and the bot's user
+    image: cgr.dev/chainguard/minio-client:latest
+    profiles: ["tools"]
+    env_file: vexa.env              # MC_HOST_local=http://USER:PASSWORD@minio:9000
+    command: ["mb", "--ignore-existing", "local/vexa"]
+    configs:
+      - source: bot-userdata-policy
+        target: /policies/bot-userdata.json
+    depends_on:
+      - minio
+
+  whisper:                          # only with COMPOSE_PROFILES=whisper (local transcription)
+    image: fedirz/faster-whisper-server:latest-cpu
+    profiles: ["whisper"]
+    restart: unless-stopped
+    env_file: vexa.env              # WHISPER__MODEL
+    environment:
+      WHISPER__INFERENCE_DEVICE: cpu
+      WHISPER__TTL: "-1"
+    volumes:
+      - whisper-models:/root/.cache/huggingface
+
+  # Only with COMPOSE_PROFILES=groq. Groq sits behind Cloudflare, which rejects the
+  # "Python-urllib" user agent of Vexa's transcription check (403 "error code: 1010"), so Vexa
+  # would refuse to start bots. This forwards to api.groq.com with a neutral user agent.
+  groq-proxy:
+    image: nginx:1.27-alpine
+    profiles: ["groq"]
+    restart: unless-stopped
+    configs:
+      - source: groq-proxy
+        target: /etc/nginx/conf.d/default.conf
+
+  # Vexa Lite plus the aws CLI (docker/vexa-lite.Dockerfile), so the bot can join signed in to
+  # its own Google account: Google Meet refuses anonymous bots.
+  vexa:
+    build:
+      context: docker
+      dockerfile: vexa-lite.Dockerfile
+      args:
+        VEXA_LITE_VERSION: v0.12.29
+    image: meetnotes-vexa:local
+    restart: unless-stopped
+    shm_size: 2g
+    # admin/internal secrets, DB_PASSWORD, MINIO_*, TRANSCRIPTION_*, and BOT_AUTHENTICATED +
+    # BOT_S3_ACCESS_KEY/BOT_S3_SECRET_KEY (a MinIO user limited to userdata/) for the bot login
+    env_file: vexa.env
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: vexa
+      DB_USER: postgres
+      MINIO_ENDPOINT: minio:9000
+      MINIO_BUCKET: vexa
+      MINIO_SECURE: "false"
+      DEFAULT_BOT_NAME: Notetaker (recording)
+      VEXA_PUBLIC_API_URL: http://localhost:18056
+      CALENDAR_SYNC_INTERVAL_S: "60"
+      # Where the bot's Google session is kept (written by `setup-local.sh google-login`).
+      BOT_USERDATA_S3_PATH: userdata/google-bot
+      BOT_S3_ENDPOINT: http://minio:9000
+      BOT_S3_BUCKET: vexa
+      AWS_DEFAULT_REGION: us-east-1
+    ports:
+      - "127.0.0.1:18056:8056"
+      - "127.0.0.1:16080:6080"        # noVNC: the bot's browser, to sign it in to Google
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8056/health', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+
+  meetnotes:
+    build:
+      context: .
+      target: local
+    image: meetnotes:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VEXA_BASE_URL: http://vexa:8056
+      MEETNOTES_PROVIDER: ${MEETNOTES_PROVIDER:-claude-cli}   # set in .env by setup-local.sh
+      MEETNOTES_DB_PATH: /data/meetnotes.db
+      MEETNOTES_MARKDOWN_DIR: /data/notes
+    volumes:
+      - ./data:/data
+      - meetnotes-home:/home/meetnotes   # the Claude Code login
+      - ./.env:/config/.env              # written by `meetnotes setup --local`
+    depends_on:
+      vexa:
+        condition: service_healthy
+
+configs:
+  bot-userdata-policy:              # the bot's MinIO user may only touch its own session
+    content: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ["s3:ListBucket"],
+            "Resource": ["arn:aws:s3:::vexa"],
+            "Condition": {"StringLike": {"s3:prefix": ["userdata/*"]}}
+          },
+          {
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+            "Resource": ["arn:aws:s3:::vexa/userdata/*"]
+          }
+        ]
+      }
+
+  groq-proxy:
+    content: |
+      server {
+        listen 8080;
+        client_max_body_size 50m;
+        location / {
+          proxy_pass https://api.groq.com;
+          proxy_ssl_server_name on;
+          proxy_set_header Host api.groq.com;
+          proxy_set_header User-Agent "meetnotes-vexa/1.0";
+          proxy_read_timeout 120s;
+        }
+      }
+
+volumes:
+  vexa-pgdata:
+  vexa-miniodata:
+  whisper-models:
+  meetnotes-home:

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meetnotes"
+version = "0.1.0"
+description = "A meeting bot that writes your meeting notes: Vexa joins the call, Claude writes the notes, Notion or Markdown stores them."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "Carlos Llamas Martínez" }]
+dependencies = [
+    "requests>=2.31",
+    "pydantic>=2.6",
+]
+keywords = ["meetings", "meeting-notes", "vexa", "claude", "notion", "transcription"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+meetnotes = "meetnotes.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/cllamasm/meetnotes"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meetnotes"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
