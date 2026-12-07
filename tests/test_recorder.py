@@ -196,8 +196,13 @@ def test_stop_from_another_terminal(tmp_path, monkeypatch):
 
 def test_record_needs_only_the_ingest_token(clean_env, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("MEETNOTES_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("MEETNOTES_MODE", "record")
     assert cli.main(["record", "--env-file", str(tmp_path / "none.env")]) == 2
     assert "MEETNOTES_INGEST_TOKEN" in capsys.readouterr().err
+    monkeypatch.setenv("MEETNOTES_MODE", "bot")
+    monkeypatch.setenv("MEETNOTES_INGEST_TOKEN", "x" * 32)
+    assert cli.main(["record", "--env-file", str(tmp_path / "none.env")]) == 2
+    assert "Recording is off" in capsys.readouterr().err
 
 
 def test_record_flush_sends_leftovers(clean_env, tmp_path, capsys, monkeypatch):

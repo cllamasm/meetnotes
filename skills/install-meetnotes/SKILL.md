@@ -6,9 +6,10 @@ disable-model-invocation: true
 
 # Install meetnotes
 
-meetnotes sends a bot ([Vexa](https://github.com/Vexa-ai/vexa)) to the meetings its Google
-account is invited to, then has Claude write the notes and publishes them to Notion and/or
-Markdown files. You run the commands; a few steps need the user (Google and Claude sign-ins in
+meetnotes takes notes of meetings: it sends a bot ([Vexa](https://github.com/Vexa-ai/vexa))
+to the meetings its Google account is invited to, and/or receives calls the user records on
+their own computer with `meetnotes record`. Claude writes the notes and meetnotes publishes
+them to Notion and/or Markdown files. You run the commands; a few steps need the user (Google and Claude sign-ins in
 a browser). Tell them when it is their turn, wait for them, and then continue.
 
 ## Rules
@@ -29,13 +30,23 @@ a browser). Tell them when it is their turn, wait for them, and then continue.
 Ask all of this in one go, before you run anything. These are choices: the user answers in
 the chat, but **not with any keys** (tell them they will type keys into a file in Step 3):
 
+0. **Mode** (`MEETNOTES_MODE`):
+   - **bot**: meetings a bot joins when its Google account is invited (Google Meet, Zoom,
+     Teams). Needs Vexa and a Google account for the bot.
+   - **record**: calls the user records on their computer with `meetnotes record`
+     (microphone and system audio; Slack, WhatsApp, in person...). No bot, no Vexa, no
+     Google account. Only meetnotes and the transcription run.
+   - **both**.
+
+   With **record**, skip the bot's questions below (Vexa in question 1, and question 5).
 1. **Where it runs:**
    - **On this computer** (recommended): bot, transcription and meetnotes in Docker. Needs
      Docker Desktop or Docker Engine and about 16 GB of RAM, and the computer must be on and
      awake at meeting time. Only macOS and Linux.
    - **Hosted Vexa**: the bot runs on vexa.ai (needs a Vexa API key from <https://vexa.ai>);
-     only meetnotes runs here.
-2. **Transcription** (on this computer only): **Groq** (free tier, API key from
+     only meetnotes runs here. With **record**, this is "only meetnotes, without the local
+     stack" (Step 4B), with Groq for the transcription.
+2. **Transcription** (on this computer; with **record** or **both**, also for recordings): **Groq** (free tier, API key from
    <https://console.groq.com/keys>), **Whisper on this computer** (free, uses CPU), or **their
    own OpenAI-compatible speech-to-text server** (its URL and model name; whether it needs a
    token).
@@ -80,6 +91,7 @@ missing_env() { bash -c 'source scripts/setup-local.sh; for k; do [ -n "$(env_ge
 
 | Answer | Lines |
 |---|---|
+| Mode | `MEETNOTES_MODE=bot`, `record` or `both` |
 | Groq | `MEETNOTES_TRANSCRIPTION=groq` |
 | Whisper on this computer | `MEETNOTES_TRANSCRIPTION=local` |
 | Own server | `MEETNOTES_TRANSCRIPTION=custom`, `STT_URL=…` (the part before `/v1/audio/transcriptions`), `STT_MODEL=…` if given |
@@ -92,12 +104,13 @@ missing_env() { bash -c 'source scripts/setup-local.sh; for k; do [ -n "$(env_ge
 
 | Answer | Secret | Where the user gets it |
 |---|---|---|
-| Groq | `GROQ_API_KEY` | <https://console.groq.com/keys> |
+| Groq (on this computer) | `GROQ_API_KEY` | <https://console.groq.com/keys> |
+| record or both, Step 4B | `MEETNOTES_TRANSCRIPTION_TOKEN` (a Groq key) | <https://console.groq.com/keys> |
 | Own server with a token | `STT_TOKEN` | their server |
 | Anthropic API key | `ANTHROPIC_API_KEY` | <https://console.anthropic.com> |
-| Hosted Vexa | `VEXA_API_KEY` | <https://vexa.ai> |
+| Hosted Vexa (bot or both) | `VEXA_API_KEY` | <https://vexa.ai> |
 | Notion | `NOTION_TOKEN` | <https://www.notion.so/my-integrations> |
-| Bot calendar (unless skipped) | `MEETNOTES_ICS_URL` | the bot's calendar settings (Step 1.5) |
+| Bot calendar (bot or both, unless skipped) | `MEETNOTES_ICS_URL` | the bot's calendar settings (Step 1.5) |
 
 **3. Ask the user to fill them in.** Give them the full path of `.env` (e.g.
 `~/meetnotes/.env`) and the names of the lines to complete, then wait. For example:
@@ -134,7 +147,8 @@ Then follow **Step 4A** (on this computer) or **Step 4B** (hosted Vexa).
    ```
 
    It builds and starts Vexa, creates the Vexa API key, registers the bot calendar, sets up
-   the outputs and runs `meetnotes doctor`. The Google sign-in is left for step 4.
+   the outputs and runs `meetnotes doctor`. The Google sign-in is left for step 4. With
+   `MEETNOTES_MODE=record` it builds only meetnotes: no Vexa, key or calendar.
 
 3. **Claude subscription only.** If the setup stops with *Claude Code is not logged in*, the
    user must log in at a terminal (you cannot: it is interactive). Ask them to run, in a
@@ -147,8 +161,8 @@ Then follow **Step 4A** (on this computer) or **Step 4B** (hosted Vexa).
    then type `/login`, follow the link, paste the code back, and type `/exit`. When they
    confirm, run step 2 again (fast now).
 
-4. **Sign the bot in to Google.** Google Meet refuses bots without an account. Run this in
-   the background:
+4. **Sign the bot in to Google** (bot or both only). Google Meet refuses bots without an
+   account. Run this in the background:
 
    ```bash
    bash scripts/setup-local.sh google-login --non-interactive
@@ -203,7 +217,13 @@ Then follow **Step 4A** (on this computer) or **Step 4B** (hosted Vexa).
 
 ## Step 5: Tell the user
 
-- The bot joins meetings its Google account is **invited to**: invite its email address to a
+- **record or both:** install the recorder on this computer, from the clone:
+  `uv tool install --force '.[record]'` (or `pipx install --force '.[record]'`), then
+  `meetnotes doctor --record` from the meetnotes folder. On macOS the user must set up
+  BlackHole and a Multi-Output Device first (README, *Record from your computer*). To record
+  a call: `meetnotes record` in the meetnotes folder, Ctrl+C at the end. No bot joins, so
+  they must tell the other participants they are recording.
+- **bot or both:** the bot joins meetings its Google account is **invited to**: invite its email address to a
   Google Meet, Zoom or Teams meeting. The notes arrive a few minutes after the meeting ends,
   in Notion or in `./data/notes/` (`./notes/` when not in Docker).
 - Progress: `docker compose exec meetnotes meetnotes status` (Docker) or `meetnotes status`.

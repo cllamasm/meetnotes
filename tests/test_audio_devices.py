@@ -118,8 +118,11 @@ def test_doctor_record_reports_problems():
     assert any("refuses the token" in line for line in lines)
     assert any("BlackHole" in line for line in lines)
     lines = []
-    cli.doctor_record(Settings(), session=s, out=lines.append, devices=no_devices)
+    cli.doctor_record(Settings(mode="record"), session=s, out=lines.append, devices=no_devices)
     assert "MEETNOTES_INGEST_TOKEN is not set" in lines[0]
+    lines = []
+    cli.doctor_record(Settings(mode="bot"), session=s, out=lines.append, devices=no_devices)
+    assert "Recording is off" in lines[0]
 
 
 def test_doctor_checks_recording_transcription(clean_env):

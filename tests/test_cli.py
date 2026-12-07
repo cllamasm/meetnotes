@@ -223,32 +223,79 @@ def test_setup_keeps_compose_keys(tmp_path, local):
     assert saved["COMPOSE_PROFILES"] == "whisper"
 
 
-def test_setup_generates_and_keeps_the_ingest_token(tmp_path):
-    env_file = tmp_path / ".env"
+def groq_ok(session):
+    return session.route("GET", "api.groq.com/openai/v1/models", json={"data": []})
+
+
+def test_setup_asks_the_mode_first_and_defaults_to_the_bot(tmp_path):
     s = anthropic_ok(vexa_ok(FakeSession()))
-    run_setup(env_file, ScriptedAsk(BASE_ANSWERS), session=s, out=lambda *a: None)
-    token = load_env_file(env_file)["MEETNOTES_INGEST_TOKEN"]
-    assert len(token) == 64
-    run_setup(env_file, ScriptedAsk(BASE_ANSWERS), session=s, out=lambda *a: None)
-    assert load_env_file(env_file)["MEETNOTES_INGEST_TOKEN"] == token
-
-
-def test_setup_asks_an_optional_groq_key_for_recordings(tmp_path):
-    s = anthropic_ok(vexa_ok(FakeSession())).route("GET", "api.groq.com/openai/v1/models",
-                                                    json={"data": []})
-    ask = ScriptedAsk({**BASE_ANSWERS, "Groq API key": "gsk_1"})
+    ask = ScriptedAsk(BASE_ANSWERS)
     values = run_setup(tmp_path / ".env", ask, session=s, out=lambda *a: None)
+    assert "mode (" in ask.prompts[0][0].lower()
+    assert values["MEETNOTES_MODE"] == "bot"
+    assert "MEETNOTES_INGEST_TOKEN" not in values  # no recording endpoint
+    assert not any("groq" in p.lower() for p, _, _ in ask.prompts)
+
+
+def test_setup_record_mode_skips_vexa_and_the_calendar(tmp_path):
+    s = groq_ok(anthropic_ok(FakeSession()))
+    ask = ScriptedAsk({"Mode (": "record", "Anthropic API key": "sk-ant", "Outputs": "markdown",
+                       "Groq API key": "gsk_1"})
+    values = run_setup(tmp_path / ".env", ask, session=s, out=lambda *a: None)
+    prompts = " | ".join(p for p, _, _ in ask.prompts).lower()
+    assert "vexa" not in prompts and "ical" not in prompts
+    assert not s.calls_to("GET", "/meetings")
+    assert values["MEETNOTES_MODE"] == "record" and "VEXA_API_KEY" not in values
     assert values["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_1"
-    assert any("Groq" in p and secret for p, _, secret in ask.prompts)
+    assert len(values["MEETNOTES_INGEST_TOKEN"]) == 64
     assert s.calls_to("GET", "groq.com")[0].headers["Authorization"] == "Bearer gsk_1"
-    skipped = run_setup(tmp_path / "b.env", ScriptedAsk(BASE_ANSWERS), session=s,
-                        out=lambda *a: None)
-    assert "MEETNOTES_TRANSCRIPTION_TOKEN" not in skipped  # optional
+
+
+def test_setup_record_mode_rejects_a_bad_groq_key(tmp_path):
+    s = anthropic_ok(FakeSession()).route("GET", "api.groq.com/openai/v1/models",
+                                          responses=[FakeResponse(401, {"error": "bad key"}),
+                                                     FakeResponse(200, {"data": []})])
+    out = []
+    ask = ScriptedAsk({"Mode (": "record", "Anthropic API key": "sk-ant", "Outputs": "markdown",
+                       "Groq API key": ["gsk_bad", "gsk_good"]})
+    values = run_setup(tmp_path / ".env", ask, session=s, out=out.append)
+    assert values["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_good"
+    assert any("bad key" in line for line in out)
+
+
+def test_setup_both_keeps_the_ingest_token(tmp_path):
+    env_file = tmp_path / ".env"
+    s = groq_ok(anthropic_ok(vexa_ok(FakeSession())))
+    answers = {**BASE_ANSWERS, "Mode (": "both", "Groq API key": "gsk_1"}
+    run_setup(env_file, ScriptedAsk(answers), session=s, out=lambda *a: None)
+    first = load_env_file(env_file)
+    assert first["MEETNOTES_MODE"] == "both" and first["VEXA_API_KEY"] == "vx-key"
+    run_setup(env_file, ScriptedAsk(answers), session=s, out=lambda *a: None)
+    again = load_env_file(env_file)
+    assert again["MEETNOTES_INGEST_TOKEN"] == first["MEETNOTES_INGEST_TOKEN"]
+    assert again["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_1"
+
+
+def test_setup_non_interactive_record_mode(tmp_path):
+    s = anthropic_ok(FakeSession())
+    with pytest.raises(SetupError, match="MEETNOTES_TRANSCRIPTION_TOKEN"):
+        run_setup(tmp_path / ".env", None, session=s, out=lambda *a: None,
+                  env={"MEETNOTES_MODE": "record", "ANTHROPIC_API_KEY": "sk"})
+    values = run_setup(tmp_path / ".env", None, session=groq_ok(s), out=lambda *a: None,
+                       env={"MEETNOTES_MODE": "record", "ANTHROPIC_API_KEY": "sk",
+                            "MEETNOTES_TRANSCRIPTION_TOKEN": "gsk"})
+    assert values["MEETNOTES_MODE"] == "record" and "VEXA_API_KEY" not in values
+
+
+def test_setup_rejects_unknown_mode(tmp_path):
+    with pytest.raises(SetupError, match="Unknown mode"):
+        run_setup(tmp_path / ".env", ScriptedAsk({"Mode (": "zoom"}), session=FakeSession(),
+                  out=lambda *a: None)
 
 
 def test_setup_local_keeps_the_scripts_recording_settings(tmp_path):
     env_file = tmp_path / ".env"
-    env_file.write_text("MEETNOTES_INGEST_TOKEN=abc\n"
+    env_file.write_text("MEETNOTES_MODE=both\nMEETNOTES_INGEST_TOKEN=abc\n"
                         "MEETNOTES_TRANSCRIPTION_URL=http://groq-proxy:8080/openai/v1\n"
                         "MEETNOTES_TRANSCRIPTION_TOKEN=gsk_x\n"
                         "MEETNOTES_TRANSCRIPTION_MODEL=whisper-large-v3-turbo\n"
@@ -261,7 +308,18 @@ def test_setup_local_keeps_the_scripts_recording_settings(tmp_path):
     assert saved["MEETNOTES_TRANSCRIPTION_URL"] == "http://groq-proxy:8080/openai/v1"
     assert saved["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_x"
     assert saved["MEETNOTES_SPEAKER_NAME"] == "Carlos"
-    assert not any("groq" in p.lower() for p, _, _ in ask.prompts)
+    assert saved["MEETNOTES_MODE"] == "both"
+    assert not any("groq" in p.lower() or "mode (" in p.lower() for p, _, _ in ask.prompts)
+
+
+def test_setup_local_record_mode_needs_no_vexa(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MEETNOTES_MODE=record\n"
+                        "MEETNOTES_TRANSCRIPTION_URL=http://whisper:8000/v1\n")
+    ask = ScriptedAsk({"Outputs": "markdown"})
+    values = run_setup(env_file, ask, session=FakeSession(), out=lambda *a: None, local=True)
+    assert values["MEETNOTES_MODE"] == "record" and "VEXA_API_KEY" not in values
+    assert values["MEETNOTES_INGEST_TOKEN"]
 
 
 def test_cli_setup_has_local_flag():

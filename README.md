@@ -20,9 +20,19 @@ calendar invite ─► Vexa bot joins ─► transcript ─► Claude writes not
 - **Notes in the meeting's language**, never with invented owners or dates.
 - **Reliable:** each meeting is processed once; failures are visible in `meetnotes status`
   and retried.
-- **No bot needed, too.** For calls a bot cannot join (Slack, WhatsApp, in person...),
+- **Or no bot at all.** For calls a bot cannot join (Slack, WhatsApp, in person...),
   `meetnotes record` records your own computer's microphone and system audio, and the
   recording gets the same notes. See [Record from your computer](#record-from-your-computer-no-bot).
+
+**Three modes.** Setup asks first which you want (`MEETNOTES_MODE`):
+
+| Mode | Takes notes of | Needs |
+|---|---|---|
+| `bot` (default) | meetings the bot is invited to | Vexa (hosted or your own) and a Google account for the bot |
+| `record` | calls you record with `meetnotes record` | a Groq API key or a Whisper server; **no Vexa, no Google account** |
+| `both` | either, as you choose for each meeting | all of the above |
+
+Do not use both on the same meeting: you would get two sets of notes.
 
 ## Install with an AI agent
 
@@ -34,6 +44,10 @@ It asks you a few questions, installs and starts meetnotes, and tells you when a
 you (signing the bot in to Google, logging in to Claude).
 
 ## Quickstart (about 10 minutes, hosted Vexa)
+
+This is the `bot` mode. For `record` only, skip step 1: `meetnotes setup` asks for no Vexa
+key or calendar, but for a Groq API key; then follow
+[Record from your computer](#record-from-your-computer-no-bot).
 
 You need: Python 3.11+ (or Docker), a [Vexa API key](https://vexa.ai), an
 [Anthropic API key](https://console.anthropic.com), and a Google account for the bot.
@@ -51,8 +65,8 @@ You need: Python 3.11+ (or Docker), a [Vexa API key](https://vexa.ai), an
    meetnotes setup
    ```
 
-   The wizard asks for your Vexa key, the iCal address, your Anthropic key and where to
-   publish the notes. It checks every key as you enter it, registers the bot calendar in
+   The wizard asks for the mode, your Vexa key, the iCal address, your Anthropic key and
+   where to publish the notes. It checks every key as you enter it, registers the bot calendar in
    Vexa and writes `.env` (readable only by you).
 
 3. **Run it:**
@@ -174,12 +188,12 @@ language (`--language es` sets it).
 
 ### Install
 
-1. Set up and start meetnotes as usual (`bash scripts/setup-local.sh`, or `meetnotes setup`
-   and `docker compose up -d`). Setup writes `MEETNOTES_INGEST_TOKEN` to `.env`.
-   - All-local stack: recordings use the same transcription as the bot.
-   - Otherwise: give setup a Groq API key for recordings
-     (<https://console.groq.com/keys>), or set the `MEETNOTES_TRANSCRIPTION_*` variables
-     below, and recreate the container (`docker compose up -d`).
+1. Set up and start meetnotes with the `record` or `both` mode (`bash scripts/setup-local.sh`,
+   or `meetnotes setup` and `docker compose up -d`). Setup writes `MEETNOTES_INGEST_TOKEN`
+   to `.env`.
+   - All-local stack: recordings use the transcription you chose there (Groq or Whisper).
+   - Otherwise: setup asks for a Groq API key (<https://console.groq.com/keys>); or set the
+     `MEETNOTES_TRANSCRIPTION_*` variables below for another service.
 2. Install the recorder on your computer, with the `record` extra (it adds the `soundcard`
    and `numpy` libraries, which the Docker image does not need):
 
@@ -236,8 +250,10 @@ who then appear twice in the transcript (once as you). Pick other devices with
 ## Everything on your computer
 
 Run the bot, the transcription and meetnotes on your own computer (macOS or Linux, Docker
-Desktop or Docker Engine, 16 GB of RAM recommended), using your Claude subscription (Pro or
-Max) or, if you prefer, an Anthropic API key. With the subscription and Groq's free tier or
+Desktop or Docker Engine, 16 GB of RAM recommended for the bot), using your Claude
+subscription (Pro or Max) or, if you prefer, an Anthropic API key. In the `record` mode
+there is no bot: only the meetnotes container (and local Whisper, if you choose it) runs,
+and steps 3 to 5 below are skipped. With the subscription and Groq's free tier or
 local Whisper, there is nothing to pay beyond the subscription.
 
 ```bash
@@ -248,8 +264,8 @@ docker compose up -d            # from then on
 
 The script:
 
-1. checks Docker;
-2. asks how to transcribe: **Groq** (free tier or paid, about $0.04 per hour of audio),
+1. asks the mode (`bot`, `record` or `both`, see above) and checks Docker;
+2. asks how to transcribe (meetings and recordings): **Groq** (free tier or paid, about $0.04 per hour of audio),
    **Whisper on this computer** (free, uses CPU during meetings; default model
    `Systran/faster-whisper-small`, multilingual), or **your own speech-to-text server**
    (any OpenAI-compatible URL);
@@ -267,6 +283,10 @@ The script:
 7. runs `meetnotes setup --local` for the bot's calendar and where the notes go, then
    `meetnotes doctor`.
 
+The bot's containers (PostgreSQL, MinIO, Vexa) are in the `bot` compose profile, which the
+script adds to `COMPOSE_PROFILES` only in the `bot` and `both` modes. To change the mode,
+run the script again and answer `y` when it asks.
+
 `bash scripts/setup-local.sh --non-interactive` asks nothing and takes every answer from
 environment variables or `.env` (the agent skill uses it; the variables are listed at the top
 of the script). The Claude login still needs you at a terminal.
@@ -278,12 +298,13 @@ kept; it only asks again what you choose to change.
 
 Good to know:
 
-- **The computer must be on and awake at meeting time**: the bot joins from it. On macOS,
+- **With the bot, the computer must be on and awake at meeting time**: the bot joins from
+  it. On macOS,
   enable Docker Desktop > Settings > General > *Start Docker Desktop when you sign in*, so
   everything comes back after a restart.
 - **One meeting at a time**: Vexa Lite shares one virtual display between bots.
-- Only the Vexa API (`127.0.0.1:18056`) and the bot's screen (`127.0.0.1:16080`) are
-  published, and only on this computer.
+- Only the Vexa API (`127.0.0.1:18056`), the bot's screen (`127.0.0.1:16080`) and the
+  recording endpoint (`127.0.0.1:18090`) are published, and only on this computer.
 - Vexa runs from a small image built on Vexa Lite that adds the `aws` CLI
   (`docker/vexa-lite.Dockerfile`), which the signed-in bot needs to load its session.
 - MinIO no longer publishes free images, so the stack uses Chainguard's free MinIO build
@@ -316,8 +337,9 @@ only, so if meetnotes runs in Docker on the same machine, uncomment
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `MEETNOTES_MODE` | `bot` (unset: deduced from the keys) | `bot`, `record` or `both`: see [the modes](#meetnotes) |
 | `VEXA_BASE_URL` | `https://api.cloud.vexa.ai` | Vexa API (`http://localhost:18056` when self-hosted) |
-| `VEXA_API_KEY` | — | Vexa API key |
+| `VEXA_API_KEY` | — | Vexa API key (`bot` and `both` modes) |
 | `MEETNOTES_PROVIDER` | `anthropic` | `anthropic` (API key) or `claude-cli` (see below) |
 | `ANTHROPIC_API_KEY` | — | Anthropic API key |
 | `MEETNOTES_MODEL` | `claude-sonnet-5-5` | Claude model |
@@ -333,7 +355,7 @@ only, so if meetnotes runs in Docker on the same machine, uncomment
 | `MEETNOTES_GAP_MINUTES` | `5` | Warn when the transcript has this many minutes without speech |
 | `MEETNOTES_DB_PATH` | `./meetnotes.db` | State database |
 | `LOG_LEVEL` | `INFO` | Logging level |
-| `MEETNOTES_INGEST_TOKEN` | — | Token of the recording endpoint (`meetnotes record`); generated by setup. Without it, recording is off |
+| `MEETNOTES_INGEST_TOKEN` | — | Token of the recording endpoint (`meetnotes record`); generated by setup in the `record` and `both` modes |
 | `MEETNOTES_INGEST_PORT` | `18090` | Port of the recording endpoint (published on `127.0.0.1` only) |
 | `MEETNOTES_INGEST_URL` | `http://127.0.0.1:<port>` | Where `meetnotes record` sends audio |
 | `MEETNOTES_TRANSCRIPTION_URL` | `https://api.groq.com/openai/v1` | OpenAI-compatible speech-to-text for recordings (`…/audio/transcriptions`); e.g. `http://whisper:8000/v1` or `http://groq-proxy:8080/openai/v1` in the all-local stack |

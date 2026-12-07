@@ -13,6 +13,7 @@ from meetnotes.config import (
     DEFAULT_MODEL,
     DEFAULT_TRANSCRIPTION_URL,
     HOSTED_VEXA_URL,
+    MODES,
     PROVIDERS,
     SELF_HOSTED_VEXA_URL,
     SINKS,
@@ -37,6 +38,15 @@ RECORDING_KEYS = (
 )
 
 CALENDAR_NAME = "meetnotes bot calendar"
+
+MODE_HELP = """
+What should meetnotes take notes of?
+  bot     meetings a bot joins: invite its email to a Google Meet, Zoom or Teams meeting
+          (needs Vexa, hosted or your own, and a Google account for the bot)
+  record  calls you record on your own computer with `meetnotes record` (microphone and
+          system audio; no bot, no Vexa; needs a Groq API key or a Whisper server)
+  both    either, as you choose for each meeting
+"""
 
 CALENDAR_HELP = """
 Bot calendar
@@ -263,8 +273,20 @@ class _Wizard:
             folder = self.ask("MEETNOTES_MARKDOWN_DIR", "Markdown folder", "./notes")
             self.values["MEETNOTES_MARKDOWN_DIR"] = folder
 
+    def mode(self) -> str:
+        if self.local:  # chosen by scripts/setup-local.sh, which starts the services for it
+            mode = (self.env.get("MEETNOTES_MODE") or "bot").lower()
+        else:
+            if self.interactive:
+                self.out(MODE_HELP)
+            mode = self.ask("MEETNOTES_MODE", f"Mode ({', '.join(MODES)})", "bot").lower()
+        if mode not in MODES:
+            raise SetupError(f"Unknown mode '{mode}' (choose one of: {', '.join(MODES)}).")
+        self.values["MEETNOTES_MODE"] = mode
+        return mode
+
     def recording(self) -> None:
-        """`meetnotes record`: a token for the ingest endpoint, and a transcription key."""
+        """`meetnotes record`: a token for the ingest endpoint, and transcription."""
         self.out("\nRecording from your computer (meetnotes record)\n"
                  "------------------------------------------------")
         self.values["MEETNOTES_INGEST_TOKEN"] = (self.env.get("MEETNOTES_INGEST_TOKEN")
@@ -274,29 +296,23 @@ class _Wizard:
                 self.values[key] = self.env[key]
         token = self.env.get("MEETNOTES_TRANSCRIPTION_TOKEN")
         url = self.env.get("MEETNOTES_TRANSCRIPTION_URL") or DEFAULT_TRANSCRIPTION_URL
-        if self.local or token or url != DEFAULT_TRANSCRIPTION_URL:
+        if self.local or url != DEFAULT_TRANSCRIPTION_URL:
             if token:
                 self.values["MEETNOTES_TRANSCRIPTION_TOKEN"] = token
             self.out("  ✓ Recordings are transcribed with " + url)
             return
-        self.out("  Recordings are transcribed with Groq (https://console.groq.com/keys).")
-        for _ in range(MAX_TRIES if self.interactive else 1):
-            key = self.ask("MEETNOTES_TRANSCRIPTION_TOKEN",
-                           "Groq API key for recordings (optional, Enter to skip)",
-                           secret=True, required=False)
-            if not key:
-                self.out("  Skipped: `meetnotes record` works once "
-                         "MEETNOTES_TRANSCRIPTION_TOKEN is set.")
-                return
-            try:
-                TranscriptionClient(url, key, "", session=self.session).check()
-            except TranscriptionError as exc:
-                self.out(f"  ✗ {exc}")
-                continue
-            self.out("  ✓ OK")
+        self.out("  Recordings are transcribed with Groq: free tier or about $0.04 per hour "
+                 "(https://console.groq.com/keys).")
+        key = self.retry("MEETNOTES_TRANSCRIPTION_TOKEN", "Groq API key",
+                         lambda k: self._check_transcription(url, k), secret=True)
+        if key:
             self.values["MEETNOTES_TRANSCRIPTION_TOKEN"] = key
-            return
-        self.out("  Skipped: the key did not work; set MEETNOTES_TRANSCRIPTION_TOKEN later.")
+
+    def _check_transcription(self, url: str, key: str) -> None:
+        try:
+            TranscriptionClient(url, key, "", session=self.session).check()
+        except TranscriptionError as exc:
+            raise SetupError(str(exc)) from exc
 
     def notion_table(self, token: str) -> Database | None:
         """Ask for an existing table (or a page holding one); None means create a new one."""
@@ -352,11 +368,14 @@ class _Wizard:
         self.out("meetnotes setup — answers are saved to " + str(self.env_file))
         if not self.interactive:
             self._precheck()
-        vexa = self.vexa()
-        self.calendar(vexa)
+        mode = self.mode()
+        if mode in ("bot", "both"):
+            vexa = self.vexa()
+            self.calendar(vexa)
         self.provider()
         self.outputs()
-        self.recording()
+        if mode in ("record", "both"):
+            self.recording()
         if self.missing:
             raise SetupError("Missing values: " + ", ".join(dict.fromkeys(self.missing)))
         for key in ("MEETNOTES_NOTES_LANGUAGE", "MEETNOTES_PROMPT_FILE", "MEETNOTES_DB_PATH",
@@ -367,14 +386,23 @@ class _Wizard:
         write_env_file(self.env_file, self.values)
         self.out(f"\n✓ Saved {self.env_file} (readable only by you).")
         self.out("Next: `docker compose up -d` (Docker) or `meetnotes run`.")
+        if self.values.get("MEETNOTES_MODE") in ("record", "both"):
+            self.out("To record a call from this computer: pipx install 'meetnotes[record]', "
+                     "then `meetnotes record` (see the README).")
         self.out("Check everything at any time with `meetnotes doctor`.")
         return self.values
 
     def _precheck(self) -> None:
         """Non-interactive: report every missing value before calling any API."""
         missing = []
-        if not self.env.get("VEXA_API_KEY"):
+        mode = (self.env.get("MEETNOTES_MODE") or "bot").lower()
+        if mode in ("bot", "both") and not self.env.get("VEXA_API_KEY"):
             missing.append("VEXA_API_KEY")
+        if mode in ("record", "both") and not self.local \
+                and not self.env.get("MEETNOTES_TRANSCRIPTION_TOKEN") \
+                and (self.env.get("MEETNOTES_TRANSCRIPTION_URL")
+                     or DEFAULT_TRANSCRIPTION_URL) == DEFAULT_TRANSCRIPTION_URL:
+            missing.append("MEETNOTES_TRANSCRIPTION_TOKEN")
         default_provider = "claude-cli" if self.local else "anthropic"
         if self.env.get("MEETNOTES_PROVIDER", default_provider) == "anthropic" \
                 and not self.env.get("ANTHROPIC_API_KEY"):

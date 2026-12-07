@@ -6,6 +6,12 @@
 # which writes vexa.env and .env (with COMPOSE_FILE=compose.local.yml, so a bare
 # `docker compose` uses this file). Then: docker compose up -d
 #
+# Profiles (COMPOSE_PROFILES in .env, set by the script from your choices):
+#   bot      the meeting bot: postgres, minio and vexa. Left out in MEETNOTES_MODE=record,
+#            where only meetnotes (and the transcription service) run.
+#   groq     groq-proxy, to transcribe with Groq
+#   whisper  whisper, to transcribe on this computer
+#
 # Only the Vexa API (127.0.0.1:18056), the bot's screen (127.0.0.1:16080, used to sign the
 # bot in to Google) and meetnotes' recording endpoint (127.0.0.1:18090, where
 # `meetnotes record` sends audio; it needs MEETNOTES_INGEST_TOKEN) are published, and only on
@@ -15,6 +21,7 @@ name: meetnotes
 services:
   postgres:
     image: postgres:17-alpine
+    profiles: ["bot"]
     restart: unless-stopped
     env_file: vexa.env              # POSTGRES_PASSWORD
     environment:
@@ -35,6 +42,7 @@ services:
   # only), multi-arch and configured the same way.
   minio:
     image: cgr.dev/chainguard/minio:latest
+    profiles: ["bot"]
     restart: unless-stopped
     user: "0:0"
     env_file: vexa.env              # MINIO_ROOT_USER, MINIO_ROOT_PASSWORD
@@ -84,6 +92,7 @@ services:
       args:
         VEXA_LITE_VERSION: v0.12.29
     image: meetnotes-vexa:local
+    profiles: ["bot"]
     restart: unless-stopped
     shm_size: 2g
     # admin/internal secrets, DB_PASSWORD, MINIO_*, TRANSCRIPTION_*, and BOT_AUTHENTICATED +
@@ -144,6 +153,7 @@ services:
     depends_on:
       vexa:
         condition: service_healthy
+        required: false   # MEETNOTES_MODE=record runs without the bot
 
 configs:
   bot-userdata-policy:              # the bot's MinIO user may only touch its own session

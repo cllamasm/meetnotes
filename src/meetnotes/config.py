@@ -16,10 +16,14 @@ DEFAULT_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1"
 DEFAULT_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo"
 DEFAULT_INGEST_PORT = 18090
 PROVIDERS = ("anthropic", "claude-cli")
+# What meetnotes takes notes of: meetings the Vexa bot joins, recordings made with
+# `meetnotes record` on your computer, or both.
+MODES = ("bot", "record", "both")
 SINKS = ("notion", "markdown")
 
 # env var name -> Settings field name
 ENV_MAP: dict[str, str] = {
+    "MEETNOTES_MODE": "mode",
     "VEXA_BASE_URL": "vexa_base_url",
     "VEXA_API_KEY": "vexa_api_key",
     "MEETNOTES_PROVIDER": "provider",
@@ -89,6 +93,7 @@ def write_env_file(path: Path, values: Mapping[str, str]) -> None:
 
 
 class Settings(BaseModel):
+    mode: str | None = None  # bot, record or both; unset: deduced from the keys present
     vexa_base_url: str = HOSTED_VEXA_URL
     vexa_api_key: str | None = None
     provider: str = "anthropic"
@@ -136,11 +141,36 @@ class Settings(BaseModel):
     def _empty_path(cls, v):
         return v or None
 
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _mode(cls, v):
+        return str(v).strip().lower() or None if v else None
+
+    @property
+    def bot_enabled(self) -> bool:
+        """Whether to take notes of Vexa meetings. Without MEETNOTES_MODE (installs from
+        before the modes): when there is a Vexa key, or nothing else is set up."""
+        if self.mode:
+            return self.mode in ("bot", "both")
+        return bool(self.vexa_api_key) or not self.ingest_token
+
+    @property
+    def record_enabled(self) -> bool:
+        """Whether to receive `meetnotes record` recordings (the ingest endpoint)."""
+        if self.mode:
+            return self.mode in ("record", "both")
+        return bool(self.ingest_token)
+
     @model_validator(mode="after")
     def _default_ingest_url(self):
         if not self.ingest_url:
             self.ingest_url = f"http://127.0.0.1:{self.ingest_port}"
         return self
+
+    @property
+    def needs_transcription_token(self) -> bool:
+        """Groq (the default transcription service) needs a key; local Whisper does not."""
+        return "api.groq.com" in self.transcription_url and not self.transcription_token
 
     @property
     def recordings_path(self) -> Path:
@@ -164,8 +194,20 @@ class Settings(BaseModel):
     def validate_for_run(self) -> list[str]:
         """Return human-readable configuration problems (empty list = OK)."""
         problems: list[str] = []
-        if not self.vexa_api_key:
-            problems.append("VEXA_API_KEY is not set.")
+        if self.mode and self.mode not in MODES:
+            problems.append(f"MEETNOTES_MODE '{self.mode}' is not supported "
+                            f"(choose one of: {', '.join(MODES)}).")
+            return problems
+        if self.bot_enabled and not self.vexa_api_key:
+            problems.append("VEXA_API_KEY is not set (needed for the meeting bot; "
+                            "MEETNOTES_MODE=record works without Vexa).")
+        if self.record_enabled:
+            if not self.ingest_token:
+                problems.append("MEETNOTES_INGEST_TOKEN is not set (needed to receive "
+                                "`meetnotes record` recordings).")
+            if self.needs_transcription_token:
+                problems.append("MEETNOTES_TRANSCRIPTION_TOKEN is not set (a Groq API key, "
+                                "to transcribe recordings).")
         if self.provider not in PROVIDERS:
             problems.append(
                 f"MEETNOTES_PROVIDER '{self.provider}' is not supported "

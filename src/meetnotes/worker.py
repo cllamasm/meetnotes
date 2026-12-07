@@ -57,7 +57,7 @@ class LocalRecordings(Protocol):
 
 
 class Worker:
-    def __init__(self, settings: Settings, vexa: VexaClient, provider: NotesProvider,
+    def __init__(self, settings: Settings, vexa: VexaClient | None, provider: NotesProvider,
                  sinks: list[NotesSink], store: Store,
                  now: Callable[[], datetime] = utcnow, backfill: bool = False,
                  local: LocalRecordings | None = None):
@@ -108,6 +108,8 @@ class Worker:
                 record, participants = self.local.load(meeting_id)
                 return self.process_record(meeting_id, record, participants, outputs,
                                            cached_notes, source="local")
+            if self.vexa is None:
+                raise RuntimeError("The meeting bot is not enabled (MEETNOTES_MODE=record).")
             return self._process(meeting_id, outputs, cached_notes)
         except Exception as exc:  # noqa: BLE001 - every failure is recorded and retried
             return self._fail(meeting_id, str(exc), outputs, source=source)
@@ -218,7 +220,8 @@ class Worker:
                 self._tick_local()
             except Exception:  # noqa: BLE001 - Vexa meetings must still be processed
                 log.exception("Unexpected error looking for local recordings")
-        self._tick_vexa()
+        if self.vexa is not None:
+            self._tick_vexa()
 
     def _tick_local(self) -> None:
         for local_id in self.local.ready(self.now()):
@@ -253,7 +256,10 @@ class Worker:
                 log.exception("Unexpected error processing meeting %s", meeting_id)
 
     def run_forever(self, stop: threading.Event) -> None:
-        log.info("meetnotes worker started (poll every %ss).", self.settings.poll_interval)
+        sources = [name for name, on in (("Vexa meetings", self.vexa is not None),
+                                         ("recordings", self.local is not None)) if on]
+        log.info("meetnotes worker started: %s (poll every %ss).", " and ".join(sources),
+                 self.settings.poll_interval)
         while not stop.is_set():
             try:
                 self.tick()

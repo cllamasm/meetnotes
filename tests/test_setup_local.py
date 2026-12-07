@@ -92,7 +92,7 @@ def test_transcription_groq(sh):
     assert v["TRANSCRIPTION_SERVICE_URL"] == "http://groq-proxy:8080/openai"
     assert v["TRANSCRIPTION_SERVICE_TOKEN"] == "gsk_123"
     assert v["TRANSCRIPTION_MODEL"] == "whisper-large-v3-turbo"
-    assert e["COMPOSE_PROFILES"] == "groq"
+    assert e["COMPOSE_PROFILES"] == "bot,groq"
 
 
 def test_transcription_local(sh):
@@ -101,21 +101,21 @@ def test_transcription_local(sh):
     assert v["TRANSCRIPTION_SERVICE_URL"] == "http://whisper:8000"
     assert "TRANSCRIPTION_SERVICE_TOKEN" not in v and "TRANSCRIPTION_MODEL" not in v
     assert v["WHISPER__MODEL"] == "Systran/faster-whisper-small"
-    assert e["COMPOSE_PROFILES"] == "whisper"
+    assert e["COMPOSE_PROFILES"] == "bot,whisper"
 
 
 def test_transcription_custom(sh):
     sh("set_transcription groq gsk_1"
        " && set_transcription custom https://stt.example/openai tok-1 my-model")
     v = load_env_file(sh.vexa_env)
-    assert "COMPOSE_PROFILES" not in load_env_file(sh.env_file)
+    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "bot"
     assert (v["TRANSCRIPTION_SERVICE_URL"], v["TRANSCRIPTION_SERVICE_TOKEN"],
             v["TRANSCRIPTION_MODEL"]) == ("https://stt.example/openai", "tok-1", "my-model")
 
 
 def test_transcription_groq_clears_whisper_profile(sh):
     sh("set_transcription local && set_transcription groq gsk_1")
-    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "groq"
+    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "bot,groq"
     assert "WHISPER__MODEL" not in load_env_file(sh.vexa_env)
 
 
@@ -189,7 +189,7 @@ def test_noninteractive_transcription_groq_consumes_inputs(sh):
     sh("NONINTERACTIVE=1 choose_transcription")
     v, e = load_env_file(sh.vexa_env), load_env_file(sh.env_file)
     assert v["TRANSCRIPTION_SERVICE_TOKEN"] == "gsk_9"
-    assert e["COMPOSE_PROFILES"] == "groq"
+    assert e["COMPOSE_PROFILES"] == "bot,groq"
     # The inputs are setup-only (the key is kept in vexa.env, and for recordings as
     # MEETNOTES_TRANSCRIPTION_TOKEN by sync_recording_transcription).
     assert "GROQ_API_KEY" not in e and "MEETNOTES_TRANSCRIPTION" not in e
@@ -198,7 +198,7 @@ def test_noninteractive_transcription_groq_consumes_inputs(sh):
 
 def test_noninteractive_transcription_local_and_custom(sh):
     sh("NONINTERACTIVE=1 MEETNOTES_TRANSCRIPTION=local choose_transcription")
-    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "whisper"
+    assert load_env_file(sh.env_file)["COMPOSE_PROFILES"] == "bot,whisper"
     sh("NONINTERACTIVE=1 MEETNOTES_TRANSCRIPTION=custom STT_URL=https://stt.example"
        " STT_MODEL=m1 choose_transcription")
     v = load_env_file(sh.vexa_env)
@@ -267,16 +267,17 @@ def test_main_accepts_non_interactive_flag(sh):
 
 
 def test_recording_transcription_follows_vexa_groq(sh):
-    sh("set_transcription groq gsk_123 && sync_recording_transcription")
+    sh("set_mode both && set_transcription groq gsk_123 && sync_recording_transcription")
     e = load_env_file(sh.env_file)
     # the groq-proxy too: Groq's Cloudflare rejects some user agents
     assert e["MEETNOTES_TRANSCRIPTION_URL"] == "http://groq-proxy:8080/openai/v1"
     assert e["MEETNOTES_TRANSCRIPTION_TOKEN"] == "gsk_123"
     assert e["MEETNOTES_TRANSCRIPTION_MODEL"] == "whisper-large-v3-turbo"
+    assert len(e["MEETNOTES_INGEST_TOKEN"]) == 64
 
 
 def test_recording_transcription_follows_local_whisper_and_custom(sh):
-    sh("set_transcription groq gsk_1 && sync_recording_transcription"
+    sh("set_mode record && set_transcription groq gsk_1 && sync_recording_transcription"
        " && set_transcription local && sync_recording_transcription")
     e = load_env_file(sh.env_file)
     assert e["MEETNOTES_TRANSCRIPTION_URL"] == "http://whisper:8000/v1"
@@ -289,12 +290,61 @@ def test_recording_transcription_follows_local_whisper_and_custom(sh):
 
 
 def test_recording_transcription_needs_vexa_settings_first(sh):
+    sh("set_mode record && sync_recording_transcription")
+    assert "MEETNOTES_TRANSCRIPTION_URL" not in load_env_file(sh.env_file)
+
+
+def test_bot_mode_drops_recording_settings(sh):
+    sh("set_mode both && set_transcription groq gsk_1 && sync_recording_transcription"
+       " && set_mode bot && sync_recording_transcription")
+    e = load_env_file(sh.env_file)
+    for key in ("MEETNOTES_INGEST_TOKEN", "MEETNOTES_TRANSCRIPTION_URL",
+                "MEETNOTES_TRANSCRIPTION_TOKEN"):
+        assert key not in e
+    assert load_env_file(sh.vexa_env)["TRANSCRIPTION_SERVICE_TOKEN"] == "gsk_1"  # Vexa's
+
+
+def test_ingest_token_is_kept_across_runs(sh):
+    sh("set_mode record && set_transcription local && sync_recording_transcription")
+    first = load_env_file(sh.env_file)["MEETNOTES_INGEST_TOKEN"]
     sh("sync_recording_transcription")
-    assert not sh.env_file.exists() or "MEETNOTES_TRANSCRIPTION_URL" not in load_env_file(
-        sh.env_file)
+    assert load_env_file(sh.env_file)["MEETNOTES_INGEST_TOKEN"] == first
 
 
-def test_setup_creates_the_ingest_token_once():
+@pytest.mark.parametrize("mode,transcription,profiles", [
+    ("bot", "groq gsk", "bot,groq"),
+    ("both", "local", "bot,whisper"),
+    ("record", "groq gsk", "groq"),            # no postgres, minio or vexa
+    ("record", "local", "whisper"),
+    ("record", "custom https://stt.example '' ''", None),
+])
+def test_profiles_follow_mode_and_transcription(sh, mode, transcription, profiles):
+    sh(f"set_mode {mode} && set_transcription {transcription}")
+    assert load_env_file(sh.env_file).get("COMPOSE_PROFILES") == profiles
+
+
+def test_mode_defaults_to_bot_and_rejects_unknown(sh):
+    assert sh("current_mode").stdout == "bot"
+    sh("NONINTERACTIVE=1 choose_mode")
+    assert load_env_file(sh.env_file)["MEETNOTES_MODE"] == "bot"
+    sh("NONINTERACTIVE=1 MEETNOTES_MODE=record choose_mode")
+    assert load_env_file(sh.env_file)["MEETNOTES_MODE"] == "record"
+    sh("NONINTERACTIVE=1 choose_mode")  # kept on the next run
+    assert load_env_file(sh.env_file)["MEETNOTES_MODE"] == "record"
+    proc = sh("set_mode zoom", check=False)
+    assert proc.returncode == 1 and "Unknown mode" in proc.stderr
+
+
+def test_record_mode_cannot_sign_in_a_bot(sh):
+    sh.vexa_env.write_text("POSTGRES_PASSWORD=x\n")
+    sh("set_mode record")
+    proc = sh("check_docker() { :; }; google_login_only", check=False)
+    assert proc.returncode == 1 and "MEETNOTES_MODE=record" in proc.stderr
+
+
+def test_setup_asks_the_mode_before_anything_else():
     text = SCRIPT.read_text()
-    assert 'ensure_secret "$ENV_FILE" MEETNOTES_INGEST_TOKEN' in text
-    assert text.index("sync_recording_transcription\n  choose_claude") > 0
+    body = text[text.index("setup() {"):]
+    assert body.index("choose_mode") < body.index("check_docker") < body.index(
+        "choose_transcription")
+    assert "docker compose build meetnotes vexa" in body and "uses_bot; then" in body

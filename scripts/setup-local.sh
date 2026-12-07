@@ -11,8 +11,13 @@
 #
 #   bash scripts/setup-local.sh google-login
 #
+# It first asks what meetnotes is for (MEETNOTES_MODE): `bot` (meetings the Vexa bot joins),
+# `record` (calls recorded on this computer with `meetnotes record`: no Vexa, no Google
+# account, only the meetnotes container and the transcription) or `both`.
+#
 # For agents and scripts, --non-interactive asks nothing: choices come from environment
-# variables or from .env (MEETNOTES_TRANSCRIPTION=groq|local|custom with GROQ_API_KEY,
+# variables or from .env (MEETNOTES_MODE=bot|record|both, default bot;
+# MEETNOTES_TRANSCRIPTION=groq|local|custom with GROQ_API_KEY,
 # WHISPER_MODEL or STT_URL/STT_TOKEN/STT_MODEL; MEETNOTES_PROVIDER; MEETNOTES_GOOGLE_LOGIN=no
 # to skip the Google sign-in; and everything `meetnotes setup --non-interactive` reads).
 # See skills/install-meetnotes/SKILL.md.
@@ -138,14 +143,12 @@ set_transcription() {
       env_set "$VEXA_ENV" TRANSCRIPTION_SERVICE_TOKEN "$2"
       env_set "$VEXA_ENV" TRANSCRIPTION_MODEL "$GROQ_MODEL"
       env_unset "$VEXA_ENV" WHISPER__MODEL
-      env_set "$ENV_FILE" COMPOSE_PROFILES groq
       ;;
     local)
       env_set "$VEXA_ENV" TRANSCRIPTION_SERVICE_URL "http://whisper:8000"
       env_unset "$VEXA_ENV" TRANSCRIPTION_SERVICE_TOKEN
       env_unset "$VEXA_ENV" TRANSCRIPTION_MODEL  # Vexa then sends whisper-1, served as WHISPER__MODEL
       env_set "$VEXA_ENV" WHISPER__MODEL "${2:-$LOCAL_WHISPER_MODEL}"
-      env_set "$ENV_FILE" COMPOSE_PROFILES whisper
       ;;
     custom)
       env_set "$VEXA_ENV" TRANSCRIPTION_SERVICE_URL "$2"
@@ -154,17 +157,64 @@ set_transcription() {
       if [ -n "$4" ]; then env_set "$VEXA_ENV" TRANSCRIPTION_MODEL "$4"
       else env_unset "$VEXA_ENV" TRANSCRIPTION_MODEL; fi
       env_unset "$VEXA_ENV" WHISPER__MODEL
-      env_unset "$ENV_FILE" COMPOSE_PROFILES
       ;;
     *) die "Unknown transcription choice '$choice' (groq, local or custom)." ;;
   esac
+  write_profiles
+}
+
+# The mode: bot, record or both (bot when not chosen yet, as before the modes existed).
+current_mode() {
+  local mode
+  mode="$(env_get "$ENV_FILE" MEETNOTES_MODE)"
+  printf '%s' "${mode:-bot}"
+}
+
+uses_bot() { [ "$(current_mode)" != record ]; }
+uses_record() { [ "$(current_mode)" != bot ]; }
+
+# The compose service that transcribes (groq-proxy or whisper), if it runs in this stack.
+transcription_service() {
+  case "$(env_get "$VEXA_ENV" TRANSCRIPTION_SERVICE_URL)" in
+    http://groq-proxy:*) printf groq-proxy ;;
+    http://whisper:*) printf whisper ;;
+  esac
+}
+
+# COMPOSE_PROFILES from the mode and the transcription: `bot` runs postgres, minio and vexa.
+write_profiles() {
+  local profiles=""
+  uses_bot && profiles="bot"
+  case "$(transcription_service)" in
+    groq-proxy) profiles="${profiles:+$profiles,}groq" ;;
+    whisper) profiles="${profiles:+$profiles,}whisper" ;;
+  esac
+  if [ -n "$profiles" ]; then env_set "$ENV_FILE" COMPOSE_PROFILES "$profiles"
+  else env_unset "$ENV_FILE" COMPOSE_PROFILES; fi
+}
+
+set_mode() {
+  case "$1" in
+    bot|record|both) env_set "$ENV_FILE" MEETNOTES_MODE "$1" ;;
+    *) die "Unknown mode '$1' (bot, record or both)." ;;
+  esac
+  write_profiles
 }
 
 # The meetnotes container transcribes `meetnotes record` recordings itself, with the same
 # service as Vexa. It reads only .env, so the settings are copied there from vexa.env
 # (as the OpenAI-style base URL, ending in /v1). Run on every setup, so older installs get them.
 sync_recording_transcription() {
-  local url token model
+  local url token model key
+  if ! uses_record; then
+    for key in MEETNOTES_INGEST_TOKEN MEETNOTES_TRANSCRIPTION_URL MEETNOTES_TRANSCRIPTION_TOKEN \
+               MEETNOTES_TRANSCRIPTION_MODEL; do
+      env_unset "$ENV_FILE" "$key"
+    done
+    return 0
+  fi
+  # The token `meetnotes record` uses to send audio to the meetnotes container.
+  ensure_secret "$ENV_FILE" MEETNOTES_INGEST_TOKEN
   url="$(env_get "$VEXA_ENV" TRANSCRIPTION_SERVICE_URL)"
   [ -n "$url" ] || return 0
   env_set "$ENV_FILE" MEETNOTES_TRANSCRIPTION_URL "${url%/}/v1"
@@ -205,7 +255,7 @@ check_docker() {
   local memory
   memory="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
   case "$memory" in ''|*[!0-9]*) memory=0 ;; esac
-  if [ "$memory" -gt 0 ] && [ "$memory" -lt "$MIN_MEMORY_BYTES" ]; then
+  if uses_bot && [ "$memory" -gt 0 ] && [ "$memory" -lt "$MIN_MEMORY_BYTES" ]; then
     warn "Docker has $((memory / 1024 / 1024 / 1024)) GB of memory; 6 GB or more is recommended" \
          "(Docker Desktop > Settings > Resources)."
   fi
@@ -225,6 +275,36 @@ ask_secret() {  # ask_secret VAR "prompt"
   read -r -s -p "$prompt: " answer </dev/tty || answer=""
   echo
   printf -v "$__var" '%s' "$answer"
+}
+
+choose_mode() {
+  local current choice
+  if [ -n "$NONINTERACTIVE" ]; then
+    choice="$(setting MEETNOTES_MODE)"
+    set_mode "${choice:-$(current_mode)}"
+    return 0
+  fi
+  current="$(env_get "$ENV_FILE" MEETNOTES_MODE)"
+  if [ -n "$current" ]; then
+    ask choice "meetnotes is set up for: $current. Change it? (y/N)"
+    case "$choice" in y|Y|yes|s|S|si|sí) ;; *) set_mode "$current"; return 0 ;; esac
+  fi
+  cat <<'TXT'
+
+What should meetnotes take notes of?
+  1) Meetings a bot joins: invite the bot's email to a Google Meet, Zoom or Teams meeting.
+     Runs Vexa (the bot) here and needs a Google account for the bot; 6 GB of memory.
+  2) Calls you record on this computer with `meetnotes record` (microphone and system
+     audio, for Slack, WhatsApp, in person...). No bot, no Vexa, no Google account.
+  3) Both, as you choose for each meeting.
+TXT
+  ask choice "Choose 1, 2 or 3" "1"
+  case "$choice" in
+    1) set_mode bot ;;
+    2) set_mode record ;;
+    3) set_mode both ;;
+    *) die "Unknown choice '$choice'." ;;
+  esac
 }
 
 choose_transcription() {
@@ -259,7 +339,7 @@ choose_transcription() {
   fi
   cat <<'TXT'
 
-How should meetings be transcribed?
+How should meetings and recordings be transcribed?
   1) Groq API (free tier or paid, ~$0.04 per hour of audio): https://console.groq.com/keys
   2) Whisper on this computer: free, no account, uses CPU during meetings
   3) Your own speech-to-text server (OpenAI-compatible URL)
@@ -490,6 +570,8 @@ google_login_only() {
   cd "$(dirname "$0")/.."
   check_docker
   [ -s "$VEXA_ENV" ] || die "Run bash scripts/setup-local.sh first."
+  uses_bot || die "meetnotes is set up without the bot (MEETNOTES_MODE=record); run" \
+    "bash scripts/setup-local.sh and choose the bot to use it."
   write_vexa_secrets
   docker compose build vexa
   docker compose up -d postgres minio vexa
@@ -500,7 +582,8 @@ google_login_only() {
 setup() {
   cd "$(dirname "$0")/.."
   info "meetnotes: everything on this computer"
-  check_docker
+  command -v docker >/dev/null 2>&1 \
+    || die "Docker is not installed. Install Docker Desktop (macOS) or Docker Engine (Linux)."
 
   for f in "$ENV_FILE" "$VEXA_ENV"; do
     [ -f "$f" ] || (umask 077; : > "$f")
@@ -509,39 +592,42 @@ setup() {
   env_set "$ENV_FILE" COMPOSE_FILE compose.local.yml
   mkdir -p data
 
+  choose_mode
+  check_docker
   choose_transcription
   sync_recording_transcription
   choose_claude
-  write_vexa_secrets
-  # The token `meetnotes record` uses to send audio to the meetnotes container.
-  ensure_secret "$ENV_FILE" MEETNOTES_INGEST_TOKEN
 
-  info "Building the images (meetnotes with Claude Code, Vexa with the aws CLI) and starting Vexa..."
-  docker compose build meetnotes vexa
-  docker compose up -d postgres minio
-  create_bucket
-  local extra=""
-  case "$(env_get "$ENV_FILE" COMPOSE_PROFILES)" in
-    whisper) extra="whisper" ;;
-    groq) extra="groq-proxy" ;;
-  esac
-  docker compose up -d vexa $extra
-  wait_for_gateway
+  if uses_bot; then
+    write_vexa_secrets
+    info "Building the images (meetnotes with Claude Code, Vexa with the aws CLI) and starting Vexa..."
+    docker compose build meetnotes vexa
+    docker compose up -d postgres minio
+    create_bucket
+    docker compose up -d vexa $(transcription_service)
+    wait_for_gateway
+  else
+    info "Building the meetnotes image (with Claude Code)..."
+    docker compose build meetnotes
+    # Switching from the bot to recording only: stop the bot's containers (data is kept).
+    docker compose --profile bot stop vexa minio postgres >/dev/null 2>&1 || true
+  fi
 
   # The meetnotes container runs as uid 1000; let it write ./data whatever the host uid is.
   docker compose run --rm --no-deps --user 0 --entrypoint chown meetnotes -R 1000:1000 /data
 
-  if [ -z "$(env_get "$ENV_FILE" VEXA_API_KEY)" ]; then
-    info "Creating the Vexa API key for meetnotes..."
-    local key
-    key="$(mint_vexa_key | tail -n 1)"
-    [ -n "$key" ] || die "Could not create the Vexa API key. See: docker compose logs vexa"
-    env_set "$ENV_FILE" VEXA_API_KEY "$key"
-  else
-    info "Reusing the Vexa API key in $ENV_FILE."
+  if uses_bot; then
+    if [ -z "$(env_get "$ENV_FILE" VEXA_API_KEY)" ]; then
+      info "Creating the Vexa API key for meetnotes..."
+      local key
+      key="$(mint_vexa_key | tail -n 1)"
+      [ -n "$key" ] || die "Could not create the Vexa API key. See: docker compose logs vexa"
+      env_set "$ENV_FILE" VEXA_API_KEY "$key"
+    else
+      info "Reusing the Vexa API key in $ENV_FILE."
+    fi
+    choose_google_login
   fi
-
-  choose_google_login
 
   if [ "$(env_get "$ENV_FILE" MEETNOTES_PROVIDER)" = anthropic ]; then
     info "Claude: Anthropic API key (asked and checked in the next step)."
@@ -549,7 +635,8 @@ setup() {
     ensure_claude_login
   fi
 
-  info "meetnotes setup: the bot's calendar and where the notes go"
+  if uses_bot; then info "meetnotes setup: the bot's calendar and where the notes go"
+  else info "meetnotes setup: where the notes go"; fi
   if [ -n "$NONINTERACTIVE" ]; then
     # Values come from .env, plus these if they are set in this environment.
     docker compose run --rm --no-deps --user "$(id -u):$(id -g)" \
@@ -575,11 +662,23 @@ Done. Start everything with:
 Then:
   docker compose logs -f meetnotes      what the worker is doing
   docker compose exec meetnotes meetnotes status
+TXT
+  if uses_record; then
+    cat <<'TXT'
 
-To take notes of a call without a bot, record it from this computer (from this folder):
-  pipx install '.[record]'   (once)   then   meetnotes record   (Ctrl+C to finish)
+To take notes of a call, record it from this computer (from this folder):
+  pipx install '.[record]'      once; then check with: meetnotes doctor --record
+  meetnotes record              when the call starts; Ctrl+C when it ends
+No bot joins: tell the other participants you are recording.
+TXT
+  fi
+  if uses_bot; then
+    cat <<'TXT'
 
 The bot joins meetings from this computer: it must be on and awake at meeting time.
+TXT
+  fi
+  cat <<'TXT'
 On macOS, enable Docker Desktop > Settings > General > "Start Docker Desktop when you sign in"
 so everything comes back after a restart.
 TXT

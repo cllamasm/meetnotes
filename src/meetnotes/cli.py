@@ -42,14 +42,15 @@ def _build_worker(settings: Settings, backfill: bool = False):
     from meetnotes.vexa import VexaClient
     from meetnotes.worker import Worker
 
-    vexa = VexaClient(settings.vexa_base_url, settings.vexa_api_key or "")
+    vexa = (VexaClient(settings.vexa_base_url, settings.vexa_api_key or "")
+            if settings.bot_enabled else None)
     return Worker(settings, vexa, get_provider(settings), get_sinks(settings),
                   Store(settings.db_path), backfill=backfill, local=_local_sessions(settings))
 
 
 def _local_sessions(settings: Settings):
-    """Local recordings, when the ingest endpoint is enabled (MEETNOTES_INGEST_TOKEN)."""
-    if not settings.ingest_token:
+    """Local recordings, when they are enabled (MEETNOTES_MODE record or both)."""
+    if not (settings.record_enabled and settings.ingest_token):
         return None
     from meetnotes.local_sessions import LocalSessions
 
@@ -61,9 +62,6 @@ def _start_ingest(settings: Settings, sessions):
     from meetnotes.ingest import IngestServer, IngestService
     from meetnotes.transcription import TranscriptionClient
 
-    if "api.groq.com" in settings.transcription_url and not settings.transcription_token:
-        log.warning("MEETNOTES_TRANSCRIPTION_TOKEN is not set: recordings from "
-                    "`meetnotes record` cannot be transcribed by Groq.")
     transcriber = TranscriptionClient(settings.transcription_url,
                                       settings.transcription_token,
                                       settings.transcription_model)
@@ -212,7 +210,9 @@ def doctor(settings: Settings, session=None, out=print) -> int:
     if not problems:
         ok("Configuration is complete")
 
-    if settings.vexa_api_key:
+    if not settings.bot_enabled:
+        out("· The meeting bot is off (MEETNOTES_MODE=record)")
+    elif settings.vexa_api_key:
         vexa = VexaClient(settings.vexa_base_url, settings.vexa_api_key, session=session)
         try:
             vexa.ping()
@@ -266,7 +266,7 @@ def doctor(settings: Settings, session=None, out=print) -> int:
         except OSError as exc:
             bad(f"Markdown folder {folder}: {exc}", "fix permissions or MEETNOTES_MARKDOWN_DIR")
 
-    if settings.ingest_token:
+    if settings.record_enabled and settings.ingest_token:
         from meetnotes.transcription import TranscriptionClient, TranscriptionError
 
         try:
@@ -278,8 +278,8 @@ def doctor(settings: Settings, session=None, out=print) -> int:
                 "check MEETNOTES_TRANSCRIPTION_URL and MEETNOTES_TRANSCRIPTION_TOKEN")
         _check_recording_endpoint(settings, session, ok, bad,
                                   lambda msg: out(f"· {msg}"), required=False)
-    else:
-        out("· Recording from your computer is off (MEETNOTES_INGEST_TOKEN is not set)")
+    elif not settings.record_enabled:
+        out("· Recording from your computer is off (MEETNOTES_MODE=bot)")
     return 1 if failures else 0
 
 
@@ -314,7 +314,10 @@ def doctor_record(settings: Settings, session=None, out=print, devices=None) -> 
         failures += 1
         out(f"✗ {msg}" + (f"\n    fix: {fix}" if fix else ""))
 
-    if not settings.ingest_token:
+    if not settings.record_enabled:
+        bad("Recording is off (MEETNOTES_MODE=bot)",
+            "run `meetnotes setup` (or scripts/setup-local.sh) and choose record or both")
+    elif not settings.ingest_token:
         bad("MEETNOTES_INGEST_TOKEN is not set",
             "run from the folder with meetnotes' .env (or pass --env-file), or set it")
     else:
@@ -342,6 +345,10 @@ def cmd_record(args) -> int:
     settings = _settings(args)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     url = args.server or settings.ingest_url
+    if not settings.record_enabled:
+        print("Recording is off (MEETNOTES_MODE=bot). Run setup again and choose record or "
+              "both.", file=sys.stderr)
+        return 2
     if not settings.ingest_token:
         print("MEETNOTES_INGEST_TOKEN is not set. Run this from the folder with meetnotes' "
               ".env (or pass --env-file PATH), or set the variable.", file=sys.stderr)
