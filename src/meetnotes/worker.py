@@ -86,8 +86,19 @@ class Worker:
             log.info("Meeting %s ended less than %ss ago; waiting.", meeting_id, SETTLE_SECONDS)
             self.store.mark(meeting_id, "pending_settle")
             return "pending_settle"
+        participants: list[dict] = []
+        if record.get("platform") and record.get("native_meeting_id"):
+            participants = self.vexa.get_participants(record["platform"],
+                                                      record["native_meeting_id"])
+        return self.process_record(meeting_id, record, participants, outputs, cached_notes)
 
+    def process_record(self, meeting_id: int, record: dict, participants: list[dict],
+                       outputs: dict, cached_notes: str | None) -> str:
+        """Notes for one transcript record (Vexa's shape) -> sinks. Returns the status.
+
+        Shared by every source of transcripts: Vexa meetings and local recordings."""
         start = parse_time(record.get("start_time"))
+        end = parse_time(record.get("end_time"))
         segments = relative_segments(completed_segments(record.get("segments")), start)
         words = word_count(segments)
         if words < self.settings.min_words:
@@ -99,10 +110,6 @@ class Worker:
             self.store.mark(meeting_id, "skipped", error=msg)
             return "skipped"
 
-        participants = []
-        if record.get("platform") and record.get("native_meeting_id"):
-            participants = self.vexa.get_participants(record["platform"],
-                                                      record["native_meeting_id"])
         meta = extract_meta(record, participants)
         transcript = render(segments)
         duration = (end - start).total_seconds() if start and end else None
