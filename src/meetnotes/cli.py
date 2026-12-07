@@ -89,15 +89,33 @@ def cmd_run(args) -> int:
     return 0
 
 
+def _meeting_label(text: str) -> tuple[int, str] | None:
+    """`42` -> (42, "vexa"), `local:7` -> (7, "local"); None if it is neither."""
+    from meetnotes.store import SOURCES
+    from meetnotes.worker import parse_label
+
+    try:
+        meeting_id, source = parse_label(text)
+    except ValueError:
+        return None
+    return (meeting_id, source) if source in SOURCES and meeting_id >= 0 else None
+
+
 def cmd_process(args) -> int:
+    parsed = _meeting_label(args.meeting_label)
+    if parsed is None:
+        print(f"'{args.meeting_label}' is not a meeting id: use a Vexa id like 42, or local:7 "
+              "for a recording (see `meetnotes status`).", file=sys.stderr)
+        return 2
+    meeting_id, source = parsed
     settings = _settings(args)
     _setup_logging(settings.log_level)
     if not _check_config(settings):
         return 2
     worker = _build_worker(settings)
-    status = worker.process_meeting(args.meeting_id, force=args.force)
-    row = worker.store.get(args.meeting_id) or {}
-    print(f"Meeting {args.meeting_id}: {status}")
+    status = worker.process_meeting(meeting_id, force=args.force, source=source)
+    row = worker.store.get(meeting_id, source=source) or {}
+    print(f"Meeting {args.meeting_label}: {status}")
     for name, where in (row.get("outputs") or {}).items():
         print(f"  {name}: {where}")
     if row.get("error"):
@@ -123,6 +141,8 @@ def cmd_status(args) -> int:
     if not rows:
         print("No meetings processed yet.")
         return 0
+    from meetnotes.worker import label as meeting_label
+
     header = f"{'MEETING':>8}  {'STATUS':<14} {'TRIES':>5}  {'UPDATED':<19}  OUTPUTS / ERROR"
     print(header)
     for r in rows:
@@ -130,7 +150,8 @@ def cmd_status(args) -> int:
         for label, key in (("ERROR", "error"), ("WARNING", "warning")):
             if r.get(key):
                 detail = f"{detail}  {label}: {r[key]}" if detail else f"{label}: {r[key]}"
-        print(f"{r['meeting_id']:>8}  {r['status']:<14} {r['attempts']:>5}  "
+        name = meeting_label(r["meeting_id"], r["source"])
+        print(f"{name:>8}  {r['status']:<14} {r['attempts']:>5}  "
               f"{r['updated_at'][:19]:<19}  {_cut(detail, 120)}")
     return 0
 
@@ -242,7 +263,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("process", parents=[common], help="(re)process one meeting")
-    p.add_argument("meeting_id", type=int, help="Vexa meeting id")
+    p.add_argument("meeting_label", metavar="MEETING",
+                   help="Vexa meeting id (42), or local:ID for a `meetnotes record` recording")
     p.add_argument("--force", action="store_true",
                    help="process again even if done, skipped or out of retries")
     p.set_defaults(func=cmd_process)

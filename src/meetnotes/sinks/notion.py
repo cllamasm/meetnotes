@@ -244,7 +244,7 @@ class NotionSink:
             details.append(f"Meeting link: {notes.meeting_url}")
 
         vexa = db.column("Vexa ID")
-        if vexa:
+        if vexa and meta.source == "vexa":  # local recordings have no Vexa id
             props[vexa[0]] = {"number": meta.meeting_id}
         return props, " · ".join(details) or None
 

@@ -277,6 +277,46 @@ def test_status_prints_rows(clean_env, tmp_path, capsys):
     assert any("12" in line and "failed" in line and "401" in line for line in lines)
 
 
+def test_status_names_local_recordings(clean_env, tmp_path, capsys):
+    db = tmp_path / "state.db"
+    store = Store(db)
+    store.mark(5, "done", outputs={"markdown": "/v.md"})
+    store.mark(5, "done", outputs={"markdown": "/l.md"}, source="local")
+    store.close()
+    clean_env.setenv("MEETNOTES_DB_PATH", str(db))
+    assert cli.main(["status", "--env-file", str(tmp_path / "none.env")]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.split()[0] == "5" and "/v.md" in line for line in lines)
+    assert any(line.split()[0] == "local:5" and "/l.md" in line for line in lines)
+
+
+@pytest.mark.parametrize("value", ["zoom:3", "local:x", "-1", "abc"])
+def test_process_rejects_bad_ids(clean_env, tmp_path, capsys, value):
+    assert cli.main(["process", value, "--env-file", str(tmp_path / "none.env")]) == 2
+    assert "not a meeting id" in capsys.readouterr().err
+
+
+def test_process_local_recording(clean_env, tmp_path, monkeypatch, capsys):
+    calls = []
+
+    class Worker:
+        def __init__(self):
+            self.store = Store(tmp_path / "s.db")
+
+        def process_meeting(self, meeting_id, force=False, source="vexa"):
+            calls.append((meeting_id, force, source))
+            self.store.mark(meeting_id, "done", outputs={"markdown": "/x.md"}, source=source)
+            return "done"
+
+    monkeypatch.setattr(cli, "_check_config", lambda settings: True)
+    monkeypatch.setattr(cli, "_build_worker", lambda settings, **kw: Worker())
+    assert cli.main(["process", "local:3", "--force",
+                     "--env-file", str(tmp_path / "none.env")]) == 0
+    assert calls == [(3, True, "local")]
+    out = capsys.readouterr().out
+    assert "Meeting local:3: done" in out and "/x.md" in out
+
+
 def test_status_shows_transcript_warning(clean_env, tmp_path, capsys):
     db = tmp_path / "state.db"
     store = Store(db)

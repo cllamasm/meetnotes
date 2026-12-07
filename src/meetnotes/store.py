@@ -1,4 +1,7 @@
-"""SQLite state: one row per Vexa meeting, for idempotency and retries."""
+"""SQLite state: one row per meeting, for idempotency and retries.
+
+A meeting is identified by its source and its id within that source: `vexa` meetings use
+Vexa's id, `local` recordings (`meetnotes record`) the id given by the ingest endpoint."""
 
 from __future__ import annotations
 
@@ -9,10 +12,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 STATUSES = ("processing", "done", "skipped", "failed", "pending_settle")
+SOURCES = ("vexa", "local")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meetings (
-    meeting_id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL DEFAULT 'vexa',
+    meeting_id INTEGER NOT NULL,
     status TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     error TEXT,
@@ -20,7 +25,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     notes_json TEXT,
     next_attempt_at TEXT,
     updated_at TEXT NOT NULL,
-    warning TEXT
+    warning TEXT,
+    PRIMARY KEY (source, meeting_id)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -41,6 +47,21 @@ class Store:
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(meetings)")}
             if "warning" not in columns:  # databases created before warnings existed
                 self._db.execute("ALTER TABLE meetings ADD COLUMN warning TEXT")
+            if "source" not in columns:  # databases created before local recordings
+                self._add_source_column()
+
+    def _add_source_column(self) -> None:
+        """Rebuild `meetings` with (source, meeting_id) as its key; old rows are Vexa's.
+        (SQLite cannot change a table's primary key in place.)"""
+        cols = ("meeting_id, status, attempts, error, outputs_json, notes_json, "
+                "next_attempt_at, updated_at, warning")
+        self._db.execute("ALTER TABLE meetings RENAME TO meetings_before_source")
+        self._db.executescript(SCHEMA)
+        self._db.execute(
+            f"INSERT INTO meetings (source, {cols}) "
+            f"SELECT 'vexa', {cols} FROM meetings_before_source"
+        )
+        self._db.execute("DROP TABLE meetings_before_source")
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict | None:
@@ -50,26 +71,30 @@ class Store:
         d["outputs"] = json.loads(d.pop("outputs_json") or "{}")
         return d
 
-    def get(self, meeting_id: int) -> dict | None:
+    def get(self, meeting_id: int, source: str = "vexa") -> dict | None:
         with self._lock:
-            cur = self._db.execute("SELECT * FROM meetings WHERE meeting_id = ?", (meeting_id,))
+            cur = self._db.execute(
+                "SELECT * FROM meetings WHERE source = ? AND meeting_id = ?", (source, meeting_id)
+            )
             return self._row(cur.fetchone())
 
     def mark(self, meeting_id: int, status: str, error: str | None = None,
              outputs: dict | None = None, attempts_inc: bool = False,
              next_attempt_at: datetime | None = None, notes_json=_UNSET,
-             attempts: int | None = None, warning=_UNSET) -> None:
+             attempts: int | None = None, warning=_UNSET, source: str = "vexa") -> None:
         """Insert or update a meeting row. `outputs`/`notes_json`/`warning` are kept unless
         given."""
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
+        if source not in SOURCES:
+            raise ValueError(f"unknown source {source!r}")
         now = datetime.now(UTC).isoformat()
         nxt = next_attempt_at.isoformat() if next_attempt_at else None
         with self._lock, self._db:
             self._db.execute(
-                "INSERT INTO meetings (meeting_id, status, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(meeting_id) DO NOTHING",
-                (meeting_id, status, now),
+                "INSERT INTO meetings (source, meeting_id, status, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(source, meeting_id) DO NOTHING",
+                (source, meeting_id, status, now),
             )
             sets = ["status = ?", "error = ?", "next_attempt_at = ?", "updated_at = ?"]
             args: list = [status, error, nxt, now]
@@ -88,8 +113,8 @@ class Store:
             elif attempts_inc:
                 sets.append("attempts = attempts + 1")
             self._db.execute(
-                f"UPDATE meetings SET {', '.join(sets)} WHERE meeting_id = ?",
-                (*args, meeting_id),
+                f"UPDATE meetings SET {', '.join(sets)} WHERE source = ? AND meeting_id = ?",
+                (*args, source, meeting_id),
             )
 
     def recent(self, limit: int = 20) -> list[dict]:

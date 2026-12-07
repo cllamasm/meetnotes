@@ -361,3 +361,47 @@ def test_store_adds_warning_column_to_old_databases(tmp_path):
     store.mark(8, "done", warning="gap")
     store.mark(8, "done")
     assert store.get(8)["warning"] == "gap"  # kept unless given
+
+
+def test_store_migrates_old_databases_to_sources(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE meetings (meeting_id INTEGER PRIMARY KEY, status TEXT NOT NULL, "
+        "attempts INTEGER NOT NULL DEFAULT 0, error TEXT, outputs_json TEXT NOT NULL "
+        "DEFAULT '{}', notes_json TEXT, next_attempt_at TEXT, updated_at TEXT NOT NULL, "
+        "warning TEXT);"
+        "INSERT INTO meetings (meeting_id, status, attempts, outputs_json, updated_at, warning) "
+        "VALUES (7, 'done', 2, '{\"markdown\": \"/n.md\"}', 'x', 'gap');"
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+        "INSERT INTO meta VALUES ('installed_at', 'y');"
+    )
+    db.commit()
+    db.close()
+    store = Store(path)
+    row = store.get(7)
+    assert row["source"] == "vexa" and row["status"] == "done" and row["attempts"] == 2
+    assert row["outputs"] == {"markdown": "/n.md"} and row["warning"] == "gap"
+    assert store.get_meta("installed_at") == "y"
+    assert store.get(7, source="local") is None
+    store.mark(7, "failed", error="x", source="local")  # the same id, another source
+    assert store.get(7)["status"] == "done"
+    assert store.get(7, source="local")["status"] == "failed"
+    store.close()
+    assert Store(path).get(7)["status"] == "done"  # reopening does not migrate again
+
+
+def test_store_rejects_unknown_source(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError):
+        Store(tmp_path / "s.db").mark(1, "done", source="zoom")
+
+
+def test_labels_round_trip():
+    from meetnotes.worker import label, parse_label
+
+    assert label(7) == "7" and label(7, "local") == "local:7"
+    assert parse_label("7") == (7, "vexa") and parse_label("local:7") == (7, "local")

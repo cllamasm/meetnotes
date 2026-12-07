@@ -39,7 +39,7 @@ def render_markdown(notes: MeetingNotes, transcript: str, meta: MeetingMeta) -> 
         front.append("attendees: []")
     front.append(f"meeting_url: {_q(notes.meeting_url)}")
     front.append(f"duration_minutes: {notes.duration_minutes}")
-    front.append(f"vexa_id: {meta.meeting_id}")
+    front.append(f"{meta.source}_id: {meta.meeting_id}")  # vexa_id, or local_id
     front.append("---")
     actions = (
         "\n".join(f"- [ ] {action_item_text(a)}" for a in notes.action_items)
@@ -65,7 +65,8 @@ class MarkdownSink:
         self.directory = Path(directory)
 
     def publish(self, notes: MeetingNotes, transcript: str, meta: MeetingMeta) -> str:
-        name = f"{notes.date:%Y-%m-%d}-{slugify(notes.title)}-{meta.meeting_id}.md"
+        suffix = meta.meeting_id if meta.source == "vexa" else f"{meta.source}-{meta.meeting_id}"
+        name = f"{notes.date:%Y-%m-%d}-{slugify(notes.title)}-{suffix}.md"
         path = self.directory / name
         tmp = path.with_suffix(".md.tmp")
         try:

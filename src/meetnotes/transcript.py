@@ -24,6 +24,7 @@ class MeetingMeta:
     attendees: list[str] = field(default_factory=list)
     meeting_url: str | None = None
     has_calendar_title: bool = False
+    source: str = "vexa"  # "vexa" or "local" (a `meetnotes record` recording)
 
 
 def _text(segment: dict) -> str:

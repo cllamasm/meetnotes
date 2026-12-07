@@ -57,6 +57,16 @@ def test_markdown_file_name_and_sections(tmp_path):
     assert "[00:00:12] Luis: Hello." in text.split("## Transcript")[1]
 
 
+def test_markdown_local_recording_has_its_own_id(tmp_path):
+    from dataclasses import replace
+
+    meta = replace(META, source="local", platform=None, native_id=None)
+    path = MarkdownSink(tmp_path).publish(make_notes(), TRANSCRIPT, meta)
+    assert path.endswith("-local-101.md")
+    front = open(path, encoding="utf-8").read().split("---\n")[1]
+    assert "local_id: 101" in front and "vexa_id" not in front
+
+
 def test_markdown_action_item_format(tmp_path):
     path = MarkdownSink(tmp_path).publish(make_notes(), TRANSCRIPT, META)
     text = open(path, encoding="utf-8").read()
@@ -386,3 +396,13 @@ def test_notion_archives_half_written_page_on_failure():
         NotionSink("t", "db", session=s).publish(make_notes(), TRANSCRIPT, META)
     archive = s.calls_to("PATCH", "/v1/pages/page-1")
     assert len(archive) == 1 and archive[0].json == {"archived": True}
+
+
+def test_notion_local_recording_has_no_vexa_id():
+    from dataclasses import replace
+
+    s = notion_session()
+    NotionSink("secret_t", "db-1", session=s).publish(
+        make_notes(), TRANSCRIPT, replace(META, source="local"))
+    props = s.calls_to("POST", "/v1/pages")[0].json["properties"]
+    assert "Vexa ID" not in props
